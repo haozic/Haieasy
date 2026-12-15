@@ -5,6 +5,8 @@
 
 本仓库提供完整的 **硬件协议逆向文档**、**Windows / macOS / Linux 桌面图形界面与命令行工具（Python）**、**纯原生 iOS App 源码（SwiftUI + CoreML 端侧声纹）** 以及 **原生 Android App 源码与云端自动构建 APK（Kotlin + Jetpack Compose）**，拿到即可直接救活设备。
 
+> 📦 **直接下载安装包**：前往 [GitHub Releases](https://github.com/wrlm/Haieasy/releases) 一键获取最新版 `R1Note-android.apk` 与 `R1Note-unsigned.ipa` ｜ 查看完整版本历史：[CHANGELOG.md](CHANGELOG.md)
+
 ---
 
 ## ⚠️ 救砖前必读（保护旧录音！）
@@ -99,7 +101,7 @@ python python/r1_cli.py usb off
 `android/` 目录提供完整的 **Kotlin + Jetpack Compose** 原生安卓客户端（支持 Android 8.0+，无证书过期烦恼）：
 - **一键自动加入录音卡 Wi-Fi 热点**（Android 10+ 原生 `WifiNetworkSpecifier` 弹窗直连）+ 内置 TCP `8081` 高速 WebSocket 服务端；
 - 完整支持 BLE 扫描连接、自动校时、实体按键录音同步、U 盘模式、**多选批量删除/批量导出**、本地 MP3 播放倍速分享，以及 **阿里云百炼（`paraformer-v2` 说话人+时间戳 / `qwen3-asr-flash` 自动分片）与 OpenAI 兼容云转写**；
-- **零环境直接装 APK**：进入本仓库 GitHub **Actions → `Build Android APK`** 下载最新 `R1Note-android.apk` 直接安装到手机即可使用（详见 [android/README.md](android/README.md)）。
+- **零环境直接装 APK**：前往 [GitHub Releases](https://github.com/wrlm/Haieasy/releases)（或 Actions → `Build Android APK`）下载 `R1Note-android.apk` 直接安装到手机即可使用（详见 [android/README.md](android/README.md)）。
 
 ---
 
@@ -109,6 +111,7 @@ python python/r1_cli.py usb off
 - 实机验证记录与三大固件细节纠正：[docs/HARDWARE_VERIFICATION.md](docs/HARDWARE_VERIFICATION.md)
 - iOS 客户端编译与自签说明：[ios/README.md](ios/README.md)
 - Android 客户端与 APK 获取说明：[android/README.md](android/README.md)
+- 版本更新记录：[CHANGELOG.md](CHANGELOG.md)
 
 ---
 

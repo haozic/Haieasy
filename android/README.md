@@ -18,9 +18,9 @@
 
 ## 获取 APK（无需安装 Android Studio）
 
-1. 打开仓库的 **GitHub Actions → `Build Android APK`**；
-2. 点击最新一条绿色构建记录，下载底部的 **`R1Note-android-apk`** 压缩包；
-3. 解压得到 `R1Note-android.apk`，直接安装到 Android 手机即可（默认使用调试签名，无需开发者账号、无 7 天过期限制）。
+1. **推荐直接下载**：前往仓库 [GitHub Releases](https://github.com/wrlm/Haieasy/releases) 直接下载最新 **`R1Note-android.apk`**（无需登录 GitHub）；
+2. **开发版构建**：也可打开 **GitHub Actions → `Build Android APK`**，下载最新构建产物 `R1Note-android-apk` 解压获取；
+3. 直接安装到 Android 手机即可（默认使用调试签名，无需开发者账号、无 7 天过期限制）。
 
 ## 本地源码编译
 
