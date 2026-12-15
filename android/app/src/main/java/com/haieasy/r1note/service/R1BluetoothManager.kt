@@ -15,6 +15,7 @@ import android.bluetooth.le.ScanSettings
 import android.content.Context
 import android.os.Build
 import com.haieasy.r1note.protocol.R1Constants
+import com.haieasy.r1note.protocol.R1Formatters
 import com.haieasy.r1note.protocol.R1Protocol
 import com.haieasy.r1note.protocol.R1RemoteFile
 import com.haieasy.r1note.protocol.R1SSNInfo
