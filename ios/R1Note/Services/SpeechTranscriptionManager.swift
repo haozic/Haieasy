@@ -335,6 +335,8 @@ final class SpeechTranscriptionManager: ObservableObject {
 
     @Published private(set) var transcriptVersion: Int = 0
 
+    weak var voiceprints: VoiceprintManager?
+
     private var currentTask: Task<Void, Never>?
 
     private static let langStorageKey = "r1_transcript_lang"
@@ -759,7 +761,7 @@ final class SpeechTranscriptionManager: ObservableObject {
             throw NSError(domain: "R1CloudSpeech", code: 500, userInfo: [NSLocalizedDescriptionKey: "无效的任务查询 URL"])
         }
         let startedAt = Date()
-        for _ in 0..<240 {
+        for _ in 0..<480 {
             try Task.checkCancellation()
             try await Task.sleep(nanoseconds: 1_500_000_000)
             let elapsed = Int(Date().timeIntervalSince(startedAt))
@@ -787,7 +789,20 @@ final class SpeechTranscriptionManager: ObservableObject {
                 }
                 statusText = "正在拉取转写文稿..."
                 let (resultData, _) = try await URLSession.shared.data(from: transURL)
-                return formatParaformerResult(from: resultData)
+                var resolvedNames: [Int: String] = [:]
+                if let vp = voiceprints, vp.isAutoMatchEnabled, !vp.profiles.isEmpty {
+                    let rawSegments = extractParaformerSpeakerSegments(from: resultData)
+                    if !rawSegments.isEmpty {
+                        statusText = "正在本地比对常用说话人声纹..."
+                        let matched = await vp.identifySpeakers(audioURL: audioURL, speakerSegments: rawSegments)
+                        for (spkKey, hit) in matched {
+                            if let spkInt = Int(spkKey) {
+                                resolvedNames[spkInt] = hit.name
+                            }
+                        }
+                    }
+                }
+                return formatParaformerResult(from: resultData, speakerNameMap: resolvedNames)
             } else if taskStatus == "FAILED" || taskStatus == "CANCELED" {
                 let errMsg = (pollOut["message"] as? String)
                     ?? ((pollOut["results"] as? [[String: Any]])?.first?["message"] as? String)
@@ -798,7 +813,30 @@ final class SpeechTranscriptionManager: ObservableObject {
         throw NSError(domain: "R1CloudSpeech", code: 504, userInfo: [NSLocalizedDescriptionKey: "等待云端转写超时"])
     }
 
-    private func formatParaformerResult(from data: Data) -> String {
+    /// 从 Paraformer 原始 JSON 中提取精确的毫秒级说话人时间区间，供端侧声纹自动匹配
+    private func extractParaformerSpeakerSegments(from data: Data) -> [String: [AudioSegmentDecoder.TimeRange]] {
+        guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let transcripts = root["transcripts"] as? [[String: Any]] else {
+            return [:]
+        }
+        var map: [String: [AudioSegmentDecoder.TimeRange]] = [:]
+        for tr in transcripts {
+            guard let sentences = tr["sentences"] as? [[String: Any]] else { continue }
+            for s in sentences {
+                guard let spkNum = s["speaker_id"] as? NSNumber,
+                      let beginMs = (s["begin_time"] as? NSNumber)?.doubleValue,
+                      let endMs = (s["end_time"] as? NSNumber)?.doubleValue,
+                      endMs > beginMs + 500 else { continue }
+                let key = "\(spkNum.intValue)"
+                map[key, default: []].append(
+                    AudioSegmentDecoder.TimeRange(startSeconds: beginMs / 1000.0, endSeconds: endMs / 1000.0)
+                )
+            }
+        }
+        return map
+    }
+
+    private func formatParaformerResult(from data: Data, speakerNameMap: [Int: String] = [:]) -> String {
         guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let transcripts = root["transcripts"] as? [[String: Any]] else {
             return String(data: data, encoding: .utf8) ?? ""
@@ -813,7 +851,9 @@ final class SpeechTranscriptionManager: ObservableObject {
                     let beginMs = (s["begin_time"] as? NSNumber)?.doubleValue ?? 0
                     let ts = Self.formatTimestamp(seconds: beginMs / 1000.0)
                     if let spkNum = s["speaker_id"] as? NSNumber {
-                        lines.append("[\(ts)] 说话人 \(spkNum.intValue + 1)：\(rawText)")
+                        let spkID = spkNum.intValue
+                        let displaySpeaker = speakerNameMap[spkID] ?? "说话人 \(spkID + 1)"
+                        lines.append("[\(ts)] \(displaySpeaker)：\(rawText)")
                     } else {
                         lines.append("[\(ts)] \(rawText)")
                     }

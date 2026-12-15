@@ -4,6 +4,7 @@ import UIKit
 struct SettingsView: View {
     @EnvironmentObject private var ble: R1BluetoothManager
     @EnvironmentObject private var speech: SpeechTranscriptionManager
+    @EnvironmentObject private var voiceprints: VoiceprintManager
     @State private var showUnbindAlert = false
 
     var body: some View {
@@ -66,6 +67,18 @@ struct SettingsView: View {
                             Label("转写引擎与云端点", systemImage: "waveform.and.mic")
                             Spacer()
                             Text(speech.currentEngineDisplayName)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    NavigationLink {
+                        VoiceprintLibraryView()
+                    } label: {
+                        HStack {
+                            Label("常用说话人声纹库", systemImage: "person.wave.2")
+                            Spacer()
+                            Text(voiceprints.profiles.isEmpty ? "未录入" : "\(voiceprints.profiles.count) 人")
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                         }
@@ -453,6 +466,148 @@ private struct CloudProfileEditorView: View {
                     .fontWeight(.semibold)
                 }
             }
+        }
+    }
+}
+
+// MARK: - 常用说话人声纹库管理（端侧 CoreML CAM++）
+
+struct VoiceprintLibraryView: View {
+    @EnvironmentObject private var voiceprints: VoiceprintManager
+    @State private var renamingTarget: SpeakerVoiceprint?
+    @State private var renameText: String = ""
+    @State private var showClearAlert = false
+
+    private static let dateFmt: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "MM-dd HH:mm"
+        return f
+    }()
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle(isOn: $voiceprints.isAutoMatchEnabled) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("转写后自动识别常用说话人")
+                        Text("会议转写完成后自动比对本机声纹并填写真实姓名")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Picker("匹配灵敏度", selection: $voiceprints.sensitivity) {
+                    ForEach(VoiceprintSensitivity.allCases) { sens in
+                        Text(sens.label).tag(sens)
+                    }
+                }
+            } header: {
+                Text("端侧声纹识别")
+            } footer: {
+                Text("使用内置 192 维 CAM++ 声纹模型在手机本地推理，免费且不上传任何声纹特征。灵敏度越高越不易误认，灵敏度宽松可提高跨环境召回。")
+            }
+
+            Section {
+                if voiceprints.profiles.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label("尚未录入常用说话人", systemImage: "person.crop.circle.badge.questionmark")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.secondary)
+                        Text("在任意带说话人区分的录音文稿中，点击「说话人 1」标签即可为其命名并自动提取声纹；下次遇到同一声音就会自动认出。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 6)
+                } else {
+                    ForEach(voiceprints.profiles) { profile in
+                        Button {
+                            renamingTarget = profile
+                            renameText = profile.name
+                        } label: {
+                            HStack(spacing: 12) {
+                                ZStack {
+                                    Circle()
+                                        .fill(Color.teal.opacity(0.16))
+                                        .frame(width: 36, height: 36)
+                                    Text(String(profile.name.prefix(1)))
+                                        .font(.subheadline.weight(.bold))
+                                        .foregroundStyle(.teal)
+                                }
+
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(profile.name)
+                                        .font(.body.weight(.medium))
+                                        .foregroundStyle(.primary)
+                                    Text("已学习 \(profile.sampleCount) 段声纹 · 更新于 \(Self.dateFmt.string(from: profile.updatedAt))")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+
+                                Spacer()
+
+                                Image(systemName: "pencil")
+                                    .font(.caption)
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .swipeActions(edge: .trailing) {
+                            Button(role: .destructive) {
+                                voiceprints.deleteProfile(id: profile.id)
+                            } label: {
+                                Label("删除", systemImage: "trash")
+                            }
+                        }
+                    }
+
+                    Button(role: .destructive) {
+                        showClearAlert = true
+                    } label: {
+                        Label("清空全部声纹档案", systemImage: "trash")
+                    }
+                }
+            } header: {
+                Text("已记住的说话人（\(voiceprints.profiles.count)）")
+            } footer: {
+                Text("在多次不同录音中标记同一位说话人时，会自动累积最多 8 条声纹样本，识别准确率会越来越高。左滑可删除。")
+            }
+
+            Section("端侧模型状态") {
+                LabeledContent("声纹模型") {
+                    Text(voiceprints.isModelReady ? "CAM++ CoreML 已就绪" : "未加载")
+                        .font(.subheadline)
+                        .foregroundStyle(voiceprints.isModelReady ? .green : .orange)
+                }
+                LabeledContent("特征维度") {
+                    Text("192 维 · 16 kHz")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .navigationTitle("常用说话人声纹库")
+        .navigationBarTitleDisplayMode(.inline)
+        .alert("重命名说话人", isPresented: Binding(
+            get: { renamingTarget != nil },
+            set: { if !$0 { renamingTarget = nil } }
+        )) {
+            TextField("输入新名称", text: $renameText)
+            Button("保存") {
+                if let target = renamingTarget {
+                    voiceprints.renameProfile(id: target.id, to: renameText)
+                }
+                renamingTarget = nil
+            }
+            Button("取消", role: .cancel) { renamingTarget = nil }
+        }
+        .alert("清空全部常用说话人声纹？", isPresented: $showClearAlert) {
+            Button("清空", role: .destructive) {
+                voiceprints.clearAllProfiles()
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("清空后不会影响已保存的录音和文稿，但下次转写需要重新标记说话人。")
         }
     }
 }

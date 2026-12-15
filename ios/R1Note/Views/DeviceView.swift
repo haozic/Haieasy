@@ -8,9 +8,18 @@ struct DeviceView: View {
 
     @State private var filePendingDelete: R1RemoteFile?
     @State private var isDownloadingAll = false
+    @State private var isSelectionMode = false
+    @State private var selectedSessionIds: Set<Int32> = []
+    @State private var showBatchDeleteAlert = false
+    @State private var isBatchDeleting = false
+    @State private var batchDeleteProgressText = ""
     @State private var lastCredentials: R1WifiCredentials?
     @State private var showWifiSheet = false
     @State private var copiedPassword = false
+
+    private var selectedRemoteFiles: [R1RemoteFile] {
+        activeFiles.filter { selectedSessionIds.contains($0.sessionId) }
+    }
 
     private var activeFiles: [R1RemoteFile] {
         wifi.isAuthenticated ? wifi.remoteFiles : ble.remoteFiles
@@ -67,7 +76,9 @@ struct DeviceView: View {
                     }
                 }
 
-                if audio.currentPlayingURL != nil {
+                if isSelectionMode && !activeFiles.isEmpty {
+                    remoteBatchActionBar
+                } else if audio.currentPlayingURL != nil {
                     MiniPlayerBar()
                 }
             }
@@ -76,6 +87,13 @@ struct DeviceView: View {
             .onChange(of: ble.wifiCredentials) { newValue in
                 if let newValue {
                     lastCredentials = newValue
+                }
+            }
+            .onChange(of: activeFiles.map(\.sessionId)) { validIds in
+                let validSet = Set(validIds)
+                selectedSessionIds = selectedSessionIds.intersection(validSet)
+                if validIds.isEmpty {
+                    isSelectionMode = false
                 }
             }
             .toolbar {
@@ -165,6 +183,7 @@ struct DeviceView: View {
                     Task {
                         if wifi.isAuthenticated {
                             await wifi.deleteRemoteFile(target)
+                            ble.removeCachedRemoteFiles(sessionIds: [target.sessionId])
                         } else {
                             await ble.deleteRemoteFile(target)
                         }
@@ -173,6 +192,36 @@ struct DeviceView: View {
                 Button("取消", role: .cancel) {}
             } message: { target in
                 Text("将从录音卡永久删除「\(R1DisplayName.shortDate(for: target))」（\(R1Formatters.formatBytes(Int64(target.fileSize)))）。")
+            }
+            .alert("批量删除卡内录音？", isPresented: $showBatchDeleteAlert) {
+                Button("删除 \(selectedRemoteFiles.count) 条", role: .destructive) {
+                    let targets = selectedRemoteFiles
+                    guard !targets.isEmpty else { return }
+                    Task {
+                        isBatchDeleting = true
+                        batchDeleteProgressText = "正在删除 1 / \(targets.count)..."
+                        defer {
+                            isBatchDeleting = false
+                            batchDeleteProgressText = ""
+                        }
+                        if wifi.isAuthenticated {
+                            _ = await wifi.deleteRemoteFiles(targets) { done, total in
+                                batchDeleteProgressText = "正在删除 \(done) / \(total)..."
+                            }
+                            ble.removeCachedRemoteFiles(sessionIds: Set(targets.map(\.sessionId)))
+                        } else {
+                            _ = await ble.deleteRemoteFiles(targets) { done, total in
+                                batchDeleteProgressText = "正在删除 \(done) / \(total)..."
+                            }
+                        }
+                        selectedSessionIds.removeAll()
+                        isSelectionMode = false
+                    }
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                let totalBytes = selectedRemoteFiles.reduce(Int64(0)) { $0 + Int64($1.fileSize) }
+                Text("将从录音卡永久删除已选中的 \(selectedRemoteFiles.count) 条录音（共 \(R1Formatters.formatBytes(totalBytes))），此操作不可恢复。")
             }
         }
     }
@@ -578,29 +627,73 @@ struct DeviceView: View {
                 Spacer()
 
                 if !files.isEmpty {
-                    Button {
-                        Task {
-                            isDownloadingAll = true
-                            defer { isDownloadingAll = false }
-                            for f in files {
-                                if wifi.isAuthenticated {
-                                    if wifi.lastDownloadCancelled { break }
-                                    _ = await wifi.downloadFile(f)
+                    if isSelectionMode {
+                        let allSelected = !files.isEmpty && selectedSessionIds.count == files.count
+                        HStack(spacing: 12) {
+                            Button(allSelected ? "取消全选" : "全选") {
+                                if allSelected {
+                                    selectedSessionIds.removeAll()
                                 } else {
-                                    if !ble.isReady || ble.lastDownloadCancelled { break }
-                                    _ = await ble.downloadFile(f)
+                                    selectedSessionIds = Set(files.map(\.sessionId))
                                 }
                             }
-                            audio.reloadRecordings()
-                        }
-                    } label: {
-                        Text(isDownloadingAll ? "导出中..." : "全部导出")
                             .font(.subheadline.weight(.medium))
+                            .disabled(isBatchDeleting || isDownloadingAll)
+
+                            Button("完成") {
+                                isSelectionMode = false
+                                selectedSessionIds.removeAll()
+                            }
+                            .font(.subheadline.weight(.semibold))
+                            .disabled(isBatchDeleting || isDownloadingAll)
+                        }
+                    } else {
+                        HStack(spacing: 14) {
+                            Button("选择") {
+                                selectedSessionIds.removeAll()
+                                isSelectionMode = true
+                            }
+                            .font(.subheadline.weight(.medium))
+                            .disabled(dlSid != nil || isDownloadingAll || isBatchDeleting)
+
+                            Button {
+                                Task {
+                                    isDownloadingAll = true
+                                    defer { isDownloadingAll = false }
+                                    for f in files {
+                                        if wifi.isAuthenticated {
+                                            if wifi.lastDownloadCancelled { break }
+                                            _ = await wifi.downloadFile(f)
+                                        } else {
+                                            if !ble.isReady || ble.lastDownloadCancelled { break }
+                                            _ = await ble.downloadFile(f)
+                                        }
+                                    }
+                                    audio.reloadRecordings()
+                                }
+                            } label: {
+                                Text(isDownloadingAll ? "导出中..." : "全部导出")
+                                    .font(.subheadline.weight(.medium))
+                            }
+                            .disabled(dlSid != nil || isDownloadingAll || isBatchDeleting)
+                        }
                     }
-                    .disabled(dlSid != nil || isDownloadingAll)
                 }
             }
             .padding(.horizontal, 4)
+
+            if isBatchDeleting {
+                HStack(spacing: 10) {
+                    ProgressView()
+                    Text(batchDeleteProgressText.isEmpty ? "正在批量删除..." : batchDeleteProgressText)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
 
             if ble.isDeviceRecording && !files.isEmpty {
                 HStack(spacing: 10) {
@@ -657,36 +750,44 @@ struct DeviceView: View {
     private func remoteFileRow(_ file: R1RemoteFile, dlSid: Int32?) -> some View {
         let localItem = audio.localRecording(for: file)
         let isThisPlaying = localItem.map { audio.isCurrentItem($0.url) && audio.isPlaying } ?? false
+        let isSelected = selectedSessionIds.contains(file.sessionId)
 
         return HStack(spacing: 12) {
-            // 独立播放/暂停按钮
-            Button {
-                if let localItem {
-                    audio.togglePlay(localItem)
-                } else {
-                    Task {
-                        let saved = wifi.isAuthenticated
-                            ? await wifi.downloadFile(file)
-                            : await ble.downloadFile(file)
-                        if let saved {
-                            audio.reloadRecordings()
-                            audio.startPlayback(url: saved)
+            if isSelectionMode {
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .font(.title3)
+                    .foregroundStyle(isSelected ? Color.blue : Color.secondary.opacity(0.5))
+                    .frame(width: 30)
+            } else {
+                // 独立播放/暂停按钮
+                Button {
+                    if let localItem {
+                        audio.togglePlay(localItem)
+                    } else {
+                        Task {
+                            let saved = wifi.isAuthenticated
+                                ? await wifi.downloadFile(file)
+                                : await ble.downloadFile(file)
+                            if let saved {
+                                audio.reloadRecordings()
+                                audio.startPlayback(url: saved)
+                            }
                         }
                     }
+                } label: {
+                    ZStack {
+                        Circle()
+                            .fill(isThisPlaying ? Color.orange.opacity(0.16) : Color.blue.opacity(0.12))
+                            .frame(width: 38, height: 38)
+                        Image(systemName: isThisPlaying ? "pause.fill" : "play.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(isThisPlaying ? .orange : .blue)
+                            .offset(x: isThisPlaying ? 0 : 1)
+                    }
                 }
-            } label: {
-                ZStack {
-                    Circle()
-                        .fill(isThisPlaying ? Color.orange.opacity(0.16) : Color.blue.opacity(0.12))
-                        .frame(width: 38, height: 38)
-                    Image(systemName: isThisPlaying ? "pause.fill" : "play.fill")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(isThisPlaying ? .orange : .blue)
-                        .offset(x: isThisPlaying ? 0 : 1)
-                }
+                .buttonStyle(.plain)
+                .disabled(localItem == nil && dlSid != nil)
             }
-            .buttonStyle(.plain)
-            .disabled(localItem == nil && dlSid != nil)
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(R1DisplayName.shortDate(for: file))
@@ -707,47 +808,113 @@ struct DeviceView: View {
 
             Spacer(minLength: 8)
 
-            // 独立导出按钮
-            Button {
-                Task {
-                    let saved = wifi.isAuthenticated
-                        ? await wifi.downloadFile(file)
-                        : await ble.downloadFile(file)
-                    if saved != nil {
-                        audio.reloadRecordings()
+            if !isSelectionMode {
+                // 独立导出按钮
+                Button {
+                    Task {
+                        let saved = wifi.isAuthenticated
+                            ? await wifi.downloadFile(file)
+                            : await ble.downloadFile(file)
+                        if saved != nil {
+                            audio.reloadRecordings()
+                        }
                     }
-                }
-            } label: {
-                Text(wifi.isAuthenticated ? "高速导出" : "导出")
-                    .font(.caption.weight(.semibold))
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 6)
-                    .background(
-                        (wifi.isAuthenticated ? Color.teal : Color.blue).opacity(0.12),
-                        in: Capsule()
-                    )
-                    .foregroundStyle(wifi.isAuthenticated ? .teal : .blue)
-            }
-            .buttonStyle(.plain)
-            .disabled(dlSid != nil)
-
-            Menu {
-                Button(role: .destructive) {
-                    filePendingDelete = file
                 } label: {
-                    Label("从录音卡删除", systemImage: "trash")
+                    Text(wifi.isAuthenticated ? "高速导出" : "导出")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 6)
+                        .background(
+                            (wifi.isAuthenticated ? Color.teal : Color.blue).opacity(0.12),
+                            in: Capsule()
+                        )
+                        .foregroundStyle(wifi.isAuthenticated ? .teal : .blue)
                 }
+                .buttonStyle(.plain)
                 .disabled(dlSid != nil)
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .frame(width: 28, height: 32)
-                    .contentShape(Rectangle())
+
+                Menu {
+                    Button(role: .destructive) {
+                        filePendingDelete = file
+                    } label: {
+                        Label("从录音卡删除", systemImage: "trash")
+                    }
+                    .disabled(dlSid != nil)
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 28, height: 32)
+                        .contentShape(Rectangle())
+                }
             }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
+        .background(isSelectionMode && isSelected ? Color.blue.opacity(0.06) : Color.clear)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            guard isSelectionMode, !isBatchDeleting, !isDownloadingAll else { return }
+            if isSelected {
+                selectedSessionIds.remove(file.sessionId)
+            } else {
+                selectedSessionIds.insert(file.sessionId)
+            }
+        }
+    }
+
+    private var remoteBatchActionBar: some View {
+        let count = selectedRemoteFiles.count
+        return HStack(spacing: 12) {
+            Button {
+                let targets = selectedRemoteFiles
+                guard !targets.isEmpty else { return }
+                Task {
+                    isDownloadingAll = true
+                    defer { isDownloadingAll = false }
+                    for f in targets {
+                        if wifi.isAuthenticated {
+                            if wifi.lastDownloadCancelled { break }
+                            _ = await wifi.downloadFile(f)
+                        } else {
+                            if !ble.isReady || ble.lastDownloadCancelled { break }
+                            _ = await ble.downloadFile(f)
+                        }
+                    }
+                    audio.reloadRecordings()
+                    isSelectionMode = false
+                    selectedSessionIds.removeAll()
+                }
+            } label: {
+                Label("导出 (\(count))", systemImage: "square.and.arrow.down")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 11)
+                    .background(Color.blue.opacity(count == 0 ? 0.08 : 0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .foregroundStyle(count == 0 ? Color.secondary : Color.blue)
+            }
+            .buttonStyle(.plain)
+            .disabled(count == 0 || activeDownloadingSid != nil || isDownloadingAll || isBatchDeleting)
+
+            Button {
+                showBatchDeleteAlert = true
+            } label: {
+                Label(isBatchDeleting ? "删除中..." : "删除 (\(count))", systemImage: "trash")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 11)
+                    .background(count == 0 ? Color.red.opacity(0.15) : Color.red, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .foregroundStyle(.white)
+            }
+            .buttonStyle(.plain)
+            .disabled(count == 0 || activeDownloadingSid != nil || isDownloadingAll || isBatchDeleting)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(.ultraThinMaterial)
+        .overlay(alignment: .top) {
+            Divider()
+        }
     }
 
     // MARK: - Wi-Fi 高速传输弹层（按需展示，不占用主屏）

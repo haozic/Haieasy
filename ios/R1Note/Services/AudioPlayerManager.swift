@@ -218,12 +218,19 @@ final class AudioPlayerManager: NSObject, ObservableObject, AVAudioPlayerDelegat
     }
 
     func deleteLocalRecording(_ item: LocalRecordingItem) {
-        if isCurrentItem(item.url) {
-            stopPlayback()
+        deleteLocalRecordings([item])
+    }
+
+    func deleteLocalRecordings(_ items: [LocalRecordingItem]) {
+        guard !items.isEmpty else { return }
+        for item in items {
+            if isCurrentItem(item.url) {
+                stopPlayback()
+            }
+            try? FileManager.default.removeItem(at: item.url)
+            let txtURL = SpeechTranscriptionManager.transcriptURL(for: item.url)
+            try? FileManager.default.removeItem(at: txtURL)
         }
-        try? FileManager.default.removeItem(at: item.url)
-        let txtURL = SpeechTranscriptionManager.transcriptURL(for: item.url)
-        try? FileManager.default.removeItem(at: txtURL)
         reloadRecordings()
     }
 

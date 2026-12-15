@@ -357,12 +357,15 @@ final class R1BluetoothManager: NSObject, ObservableObject {
         var expectedTotal: Int? = nil
 
         var receivedAnyListPage = false
+        var receivedRawListFrame = false
         for _ in 0..<16 {
             let pkt = R1Protocol.buildSessionList(start: nextStart, single: 0)
             let frames = (try? await sendAndCollect(pkt, waitForCmd: R1Constants.CommandID.sessionList.rawValue, timeout: 3.0)) ?? []
-            let pages = frames
-                .filter { $0.0 == R1Constants.CommandID.sessionList.rawValue }
-                .compactMap { R1Protocol.parseSessionList($0.1) }
+            let listFrames = frames.filter { $0.0 == R1Constants.CommandID.sessionList.rawValue }
+            if !listFrames.isEmpty {
+                receivedRawListFrame = true
+            }
+            let pages = listFrames.compactMap { R1Protocol.parseSessionList($0.1) }
 
             if pages.isEmpty { break }
             receivedAnyListPage = true
@@ -404,7 +407,13 @@ final class R1BluetoothManager: NSObject, ObservableObject {
         }
 
         if !receivedAnyListPage {
-            log("⚠️ SESSION_LIST 未收到回包（设备可能正在录音中）", level: .warning)
+            if isDeviceRecording && !receivedRawListFrame {
+                log("⚠️ 录音中 SESSION_LIST 未收到回包，保留当前缓存列表", level: .warning)
+                return
+            }
+            // 空闲态无文件时，实机固件对 SESSION_LIST 可能返回空包或不回包，应正确清空列表
+            remoteFiles = []
+            log("读取到 0 个录音文件")
             return
         }
 
@@ -479,21 +488,55 @@ final class R1BluetoothManager: NSObject, ObservableObject {
         await refreshFileList()
     }
 
-    func deleteRemoteFile(_ file: R1RemoteFile) async {
-        guard isReady else { return }
+    func removeCachedRemoteFiles(sessionIds: Set<Int32>) {
+        guard !sessionIds.isEmpty else { return }
+        remoteFiles.removeAll { sessionIds.contains($0.sessionId) }
+    }
+
+    @discardableResult
+    private func sendDeleteSingleFile(_ file: R1RemoteFile) async -> Bool {
         log("-> 删除设备录音 session=\(file.sessionId)")
         let frames = (try? await sendAndCollect(
             R1Protocol.buildDeleteRecording(sessionId: file.sessionId),
             waitForCmd: R1Constants.CommandID.receiveFileDelete.rawValue,
             timeout: 3.5
         )) ?? []
-        if frames.contains(where: { $0.0 == R1Constants.CommandID.receiveFileDelete.rawValue }) {
-            log("<- 删除指令已确认", level: .success)
+        let confirmed = frames.contains(where: { $0.0 == R1Constants.CommandID.receiveFileDelete.rawValue })
+        if confirmed {
+            log("<- 删除指令已确认 (session=\(file.sessionId))", level: .success)
+            remoteFiles.removeAll { $0.sessionId == file.sessionId }
         } else {
-            log("未收到删除确认回包，刷新列表核对", level: .warning)
+            log("未收到删除确认回包 (session=\(file.sessionId))，稍后刷新核对", level: .warning)
         }
+        return confirmed
+    }
+
+    func deleteRemoteFile(_ file: R1RemoteFile) async {
+        guard isReady else { return }
+        _ = await sendDeleteSingleFile(file)
+        try? await Task.sleep(nanoseconds: 200_000_000)
         await refreshDeviceStatus()
         await refreshFileList()
+    }
+
+    func deleteRemoteFiles(_ files: [R1RemoteFile], progress: ((Int, Int) -> Void)? = nil) async -> Int {
+        guard isReady, !files.isEmpty else { return 0 }
+        let total = files.count
+        var deletedCount = 0
+        for (idx, file) in files.enumerated() {
+            guard isReady else { break }
+            progress?(idx + 1, total)
+            if await sendDeleteSingleFile(file) {
+                deletedCount += 1
+            }
+            if idx + 1 < total {
+                try? await Task.sleep(nanoseconds: 180_000_000)
+            }
+        }
+        try? await Task.sleep(nanoseconds: 250_000_000)
+        await refreshDeviceStatus()
+        await refreshFileList()
+        return deletedCount
     }
 
     /// 危险/排障操作：向设备发送 UNBIND (01 05 00 01)。

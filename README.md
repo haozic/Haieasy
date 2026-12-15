@@ -3,7 +3,7 @@
 > **致遇到同样问题的朋友：**
 > 由于厂商服务器（`ainote.zt357.com` / `agent.zt357.com`）已关停，官方 App 在进入设备时会因为拿不到云端授权码而彻底“假死”。其实录音卡硬件本体完全正常——**所有蓝牙（BLE）通讯、U 盘切换、远程录音与音频导出协议全部保存在设备固件与本地协议中，完全不需要任何厂商服务器即可继续长期使用！**
 
-本仓库提供完整的 **硬件协议逆向文档**、**Windows / macOS / Linux 桌面图形界面与命令行工具（Python）** 以及 **纯原生自用 iOS App 源码（SwiftUI）**，拿到即可直接救活设备。
+本仓库提供完整的 **硬件协议逆向文档**、**Windows / macOS / Linux 桌面图形界面与命令行工具（Python）**、**纯原生 iOS App 源码（SwiftUI + CoreML 端侧声纹）** 以及 **原生 Android App 源码与云端自动构建 APK（Kotlin + Jetpack Compose）**，拿到即可直接救活设备。
 
 ---
 
@@ -87,10 +87,19 @@ python python/r1_cli.py usb off
 ## 快速上手 B：iPhone 纯原生客户端（[ios/](ios)）
 
 `ios/` 目录内置了一套零第三方依赖的 SwiftUI iOS 客户端（`R1Note`）：
-- **无第三方库**：内置纯 Apple `Network.framework`（`NWListener` + `NWProtocolWebSocket`）Wi-Fi 热点高速传输、`AVAudioPlayer` 原生 MP3 直播（支持倍速 `1.0x~2.0x`、拖动进度条、AirDrop/微信分享）、实机实体按键录音同步与时间戳校准，以及 **多引擎语音转写**（支持 Apple 端侧 `SpeechAnalyzer` / `SFSpeechRecognizer`、阿里云百炼 `paraformer-v2` 说话人分离+可点击跳转时间轴、阿里云百炼 `qwen3-asr-flash` 自动无损 MP3 分片，以及任意 OpenAI 兼容 Whisper 端点），并开启了 `UIFileSharingEnabled`（导出的音频与文稿直接在 iPhone 自带「文件」App 内可见）；
+- **无第三方库**：内置纯 Apple `Network.framework`（`NWListener` + `NWProtocolWebSocket`）Wi-Fi 热点高速传输、`AVAudioPlayer` 原生 MP3 直播、实机实体按键录音同步与时间戳校准、**卡内/本地双端多选批量删除**，以及 **多引擎语音转写 + 内置端侧 CoreML `CAM++` 常用说话人声纹自动识别**（支持 Apple 端侧转写、阿里云百炼 `paraformer-v2` 说话人分离+可点击跳转时间轴+跨会议自动识人、阿里云百炼 `qwen3-asr-flash` 自动无损 MP3 分片，以及任意 OpenAI 兼容 Whisper 端点）；
 - **免费个人 Apple ID 即可自签安装（无需购买 ¥688 开发者账号）**：
   - **有 Mac**：打开 `ios/R1Note.xcodeproj`，在 `Signing & Capabilities` 选自己的个人 Apple ID，改个专属 `Bundle Identifier` 后插上 iPhone 按 `Cmd + R` 运行（个人免费证书每 7 天续签一次，已保存的录音不会丢）；
   - **只有 Windows + iPhone（无 Mac）**：Fork 本仓库后在 GitHub Actions 运行 `.github/workflows/build-ipa.yml`，下载生成的无签名 `R1Note-unsigned.ipa`，在 Windows 上通过 **Sideloadly / AltStore** 用个人 Apple ID 自签装入 iPhone。
+
+---
+
+## 快速上手 C：Android 纯原生客户端（[android/](android)）
+
+`android/` 目录提供完整的 **Kotlin + Jetpack Compose** 原生安卓客户端（支持 Android 8.0+，无证书过期烦恼）：
+- **一键自动加入录音卡 Wi-Fi 热点**（Android 10+ 原生 `WifiNetworkSpecifier` 弹窗直连）+ 内置 TCP `8081` 高速 WebSocket 服务端；
+- 完整支持 BLE 扫描连接、自动校时、实体按键录音同步、U 盘模式、**多选批量删除/批量导出**、本地 MP3 播放倍速分享，以及 **阿里云百炼（`paraformer-v2` 说话人+时间戳 / `qwen3-asr-flash` 自动分片）与 OpenAI 兼容云转写**；
+- **零环境直接装 APK**：进入本仓库 GitHub **Actions → `Build Android APK`** 下载最新 `R1Note-android.apk` 直接安装到手机即可使用（详见 [android/README.md](android/README.md)）。
 
 ---
 
@@ -99,6 +108,7 @@ python python/r1_cli.py usb off
 - 完整蓝牙与 Wi-Fi 协议逆向规范：[docs/PROTOCOL.md](docs/PROTOCOL.md)
 - 实机验证记录与三大固件细节纠正：[docs/HARDWARE_VERIFICATION.md](docs/HARDWARE_VERIFICATION.md)
 - iOS 客户端编译与自签说明：[ios/README.md](ios/README.md)
+- Android 客户端与 APK 获取说明：[android/README.md](android/README.md)
 
 ---
 

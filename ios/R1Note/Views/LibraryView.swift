@@ -9,6 +9,13 @@ struct LibraryView: View {
     @State private var renameText: String = ""
     @State private var searchText: String = ""
     @State private var itemForTranscript: LocalRecordingItem?
+    @State private var isSelectionMode = false
+    @State private var selectedItemIDs: Set<URL> = []
+    @State private var showBatchDeleteAlert = false
+
+    private var selectedItems: [LocalRecordingItem] {
+        filteredRecordings.filter { selectedItemIDs.contains($0.id) }
+    }
 
     private var filteredRecordings: [LocalRecordingItem] {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -60,21 +67,66 @@ struct LibraryView: View {
                     }
                 }
 
-                if audio.currentPlayingURL != nil {
+                if isSelectionMode && !audio.localRecordings.isEmpty {
+                    localBatchDeleteBar
+                } else if audio.currentPlayingURL != nil {
                     MiniPlayerBar()
                 }
             }
             .background(Color(.systemGroupedBackground))
             .navigationTitle("本地录音")
             .searchable(text: $searchText, prompt: "搜索录音")
+            .onChange(of: audio.localRecordings.map(\.id)) { ids in
+                selectedItemIDs = selectedItemIDs.intersection(Set(ids))
+                if ids.isEmpty {
+                    isSelectionMode = false
+                }
+            }
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        audio.reloadRecordings()
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
+                ToolbarItem(placement: .topBarLeading) {
+                    if isSelectionMode && !filteredRecordings.isEmpty {
+                        let allSelected = selectedItems.count == filteredRecordings.count
+                        Button(allSelected ? "取消全选" : "全选") {
+                            if allSelected {
+                                selectedItemIDs.removeAll()
+                            } else {
+                                selectedItemIDs = Set(filteredRecordings.map(\.id))
+                            }
+                        }
                     }
                 }
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if !audio.localRecordings.isEmpty {
+                        Button(isSelectionMode ? "完成" : "选择") {
+                            if isSelectionMode {
+                                isSelectionMode = false
+                                selectedItemIDs.removeAll()
+                            } else {
+                                selectedItemIDs.removeAll()
+                                isSelectionMode = true
+                            }
+                        }
+                    }
+                    if !isSelectionMode {
+                        Button {
+                            audio.reloadRecordings()
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                        }
+                    }
+                }
+            }
+            .alert("批量删除本地录音？", isPresented: $showBatchDeleteAlert) {
+                Button("删除 \(selectedItems.count) 条", role: .destructive) {
+                    let targets = selectedItems
+                    audio.deleteLocalRecordings(targets)
+                    selectedItemIDs.removeAll()
+                    isSelectionMode = false
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                let bytes = selectedItems.reduce(Int64(0)) { $0 + $1.sizeBytes }
+                Text("将从手机永久删除选中的 \(selectedItems.count) 条本地录音（共 \(R1Formatters.formatBytes(bytes))）及其转写文稿。")
             }
             .alert("重命名录音", isPresented: Binding(
                 get: { itemToRename != nil },
@@ -116,6 +168,34 @@ struct LibraryView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    private var localBatchDeleteBar: some View {
+        let count = selectedItems.count
+        return HStack(spacing: 12) {
+            Text(count == 0 ? "请选择要删除的录音" : "已选择 \(count) 条录音")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            Spacer()
+            Button {
+                showBatchDeleteAlert = true
+            } label: {
+                Label("删除 (\(count))", systemImage: "trash")
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 10)
+                    .background(count == 0 ? Color.red.opacity(0.2) : Color.red, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .foregroundStyle(.white)
+            }
+            .buttonStyle(.plain)
+            .disabled(count == 0)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(.ultraThinMaterial)
+        .overlay(alignment: .top) {
+            Divider()
+        }
+    }
+
     private func recordingRow(_ item: LocalRecordingItem) -> some View {
         let _ = speech.transcriptVersion
         let isCurrent = audio.isCurrentItem(item.url)
@@ -123,84 +203,128 @@ struct LibraryView: View {
         let hasTxt = speech.hasTranscript(for: item.url)
         let isTranscribingThis = speech.isTranscribing && speech.activeRecordingURL?.path == AudioPlayerManager.normalizedURL(item.url).path
         let displayTitle = R1DisplayName.friendlyLocalTitle(from: item.name)
+        let isSelected = selectedItemIDs.contains(item.id)
 
         return HStack(spacing: 12) {
-            Button {
-                audio.togglePlay(item)
-            } label: {
-                HStack(spacing: 12) {
-                    ZStack {
-                        Circle()
-                            .fill(isThisPlaying ? Color.orange.opacity(0.16) : (isCurrent ? Color.blue.opacity(0.18) : Color.blue.opacity(0.1)))
-                            .frame(width: 38, height: 38)
-                        Image(systemName: isThisPlaying ? "pause.fill" : "play.fill")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(isThisPlaying ? .orange : .blue)
-                            .offset(x: isThisPlaying ? 0 : 1)
-                    }
-
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(displayTitle)
-                            .font(.body.weight(isCurrent ? .semibold : .regular))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-
-                        HStack(spacing: 6) {
-                            if item.durationSeconds > 0 {
-                                Text(AudioPlayerManager.formatDuration(item.durationSeconds))
-                                Text("·")
-                            }
-                            Text(R1Formatters.formatBytes(item.sizeBytes))
-                            if isThisPlaying {
-                                Text("· 播放中")
-                                    .foregroundStyle(.blue)
-                            } else if isCurrent {
-                                Text("· 已暂停")
-                                    .foregroundStyle(.orange)
-                            } else if hasTxt {
-                                Text("· 已转写")
-                                    .foregroundStyle(.teal)
-                            }
-                        }
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                    }
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.borderless)
-
-            Spacer(minLength: 6)
-
-            Button {
-                itemForTranscript = item
-            } label: {
-                Group {
-                    if isTranscribingThis {
-                        ProgressView()
-                            .controlSize(.small)
+            if isSelectionMode {
+                Button {
+                    if isSelected {
+                        selectedItemIDs.remove(item.id)
                     } else {
-                        Image(systemName: hasTxt ? "doc.text.fill" : "text.quote")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(hasTxt ? .teal : .indigo)
+                        selectedItemIDs.insert(item.id)
                     }
-                }
-                .frame(width: 34, height: 34)
-                .background((hasTxt ? Color.teal : Color.indigo).opacity(0.12), in: Circle())
-            }
-            .buttonStyle(.borderless)
-            .accessibilityLabel(hasTxt ? "查看转写文稿" : "语音转文字")
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                            .font(.title3)
+                            .foregroundStyle(isSelected ? Color.blue : Color.secondary.opacity(0.5))
+                            .frame(width: 28)
 
-            ShareLink(item: item.url) {
-                Image(systemName: "square.and.arrow.up")
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.blue)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(displayTitle)
+                                .font(.body.weight(isSelected ? .semibold : .regular))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+
+                            HStack(spacing: 6) {
+                                if item.durationSeconds > 0 {
+                                    Text(AudioPlayerManager.formatDuration(item.durationSeconds))
+                                    Text("·")
+                                }
+                                Text(R1Formatters.formatBytes(item.sizeBytes))
+                                if hasTxt {
+                                    Text("· 已转写")
+                                        .foregroundStyle(.teal)
+                                }
+                            }
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                        }
+
+                        Spacer(minLength: 6)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+            } else {
+                Button {
+                    audio.togglePlay(item)
+                } label: {
+                    HStack(spacing: 12) {
+                        ZStack {
+                            Circle()
+                                .fill(isThisPlaying ? Color.orange.opacity(0.16) : (isCurrent ? Color.blue.opacity(0.18) : Color.blue.opacity(0.1)))
+                                .frame(width: 38, height: 38)
+                            Image(systemName: isThisPlaying ? "pause.fill" : "play.fill")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(isThisPlaying ? .orange : .blue)
+                                .offset(x: isThisPlaying ? 0 : 1)
+                        }
+
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(displayTitle)
+                                .font(.body.weight(isCurrent ? .semibold : .regular))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+
+                            HStack(spacing: 6) {
+                                if item.durationSeconds > 0 {
+                                    Text(AudioPlayerManager.formatDuration(item.durationSeconds))
+                                    Text("·")
+                                }
+                                Text(R1Formatters.formatBytes(item.sizeBytes))
+                                if isThisPlaying {
+                                    Text("· 播放中")
+                                        .foregroundStyle(.blue)
+                                } else if isCurrent {
+                                    Text("· 已暂停")
+                                        .foregroundStyle(.orange)
+                                } else if hasTxt {
+                                    Text("· 已转写")
+                                        .foregroundStyle(.teal)
+                                }
+                            }
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+
+                Spacer(minLength: 6)
+
+                Button {
+                    itemForTranscript = item
+                } label: {
+                    Group {
+                        if isTranscribingThis {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else {
+                            Image(systemName: hasTxt ? "doc.text.fill" : "text.quote")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(hasTxt ? .teal : .indigo)
+                        }
+                    }
                     .frame(width: 34, height: 34)
-                    .background(Color.blue.opacity(0.1), in: Circle())
+                    .background((hasTxt ? Color.teal : Color.indigo).opacity(0.12), in: Circle())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel(hasTxt ? "查看转写文稿" : "语音转文字")
+
+                ShareLink(item: item.url) {
+                    Image(systemName: "square.and.arrow.up")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.blue)
+                        .frame(width: 34, height: 34)
+                        .background(Color.blue.opacity(0.1), in: Circle())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("导出分享")
             }
-            .buttonStyle(.borderless)
-            .accessibilityLabel("导出分享")
         }
         .padding(.vertical, 3)
         .contextMenu {
@@ -370,11 +494,21 @@ private struct TranscriptSheetView: View {
 
     @EnvironmentObject private var audio: AudioPlayerManager
     @EnvironmentObject private var speech: SpeechTranscriptionManager
+    @EnvironmentObject private var voiceprints: VoiceprintManager
     @Environment(\.dismiss) private var dismiss
 
     @State private var copied = false
     @State private var showCloudConfig = false
     @State private var forcePlainText = false
+    @State private var taggingSpeaker: SpeakerTagTarget?
+    @State private var isMatchingVoiceprints = false
+    @State private var voiceprintToast: String?
+
+    private struct SpeakerTagTarget: Identifiable {
+        let id: String
+        let speakerLabel: String
+        let lineCount: Int
+    }
 
     private struct TranscriptLineItem: Identifiable {
         let id: Int
@@ -388,6 +522,8 @@ private struct TranscriptSheetView: View {
     private func parseTimelineLines(from text: String) -> [TranscriptLineItem] {
         let rawLines = text.components(separatedBy: .newlines).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
         var items: [TranscriptLineItem] = []
+        var speakerColorIndexMap: [String: Int] = [:]
+
         for (idx, line) in rawLines.enumerated() {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             guard trimmed.hasPrefix("["), let closeBracket = trimmed.firstIndex(of: "]") else {
@@ -400,10 +536,23 @@ private struct TranscriptSheetView: View {
             var speakerIdx = 0
             if let colonRange = rest.range(of: "：") ?? rest.range(of: ":") {
                 let candidate = String(rest[..<colonRange.lowerBound]).trimmingCharacters(in: .whitespaces)
-                if candidate.hasPrefix("说话人") || candidate.lowercased().hasPrefix("speaker") {
+                let forbidden = CharacterSet(charactersIn: "，。！？；、,.!?;")
+                if !candidate.isEmpty,
+                   candidate.count <= 20,
+                   candidate.rangeOfCharacter(from: forbidden) == nil {
                     speaker = candidate
-                    let digits = candidate.filter(\.isNumber)
-                    speakerIdx = max(0, (Int(digits) ?? 1) - 1)
+                    if let existing = speakerColorIndexMap[candidate] {
+                        speakerIdx = existing
+                    } else if candidate.hasPrefix("说话人") || candidate.lowercased().hasPrefix("speaker") {
+                        let digits = candidate.filter(\.isNumber)
+                        let assigned = max(0, (Int(digits) ?? (speakerColorIndexMap.count + 1)) - 1)
+                        speakerColorIndexMap[candidate] = assigned
+                        speakerIdx = assigned
+                    } else {
+                        let assigned = speakerColorIndexMap.count
+                        speakerColorIndexMap[candidate] = assigned
+                        speakerIdx = assigned
+                    }
                     rest = String(rest[colonRange.upperBound...]).trimmingCharacters(in: .whitespaces)
                 }
             }
@@ -417,6 +566,50 @@ private struct TranscriptSheetView: View {
             ))
         }
         return items
+    }
+
+    private func showToast(_ msg: String) {
+        voiceprintToast = msg
+        Task {
+            try? await Task.sleep(nanoseconds: 2_800_000_000)
+            if voiceprintToast == msg {
+                voiceprintToast = nil
+            }
+        }
+    }
+
+    private func runManualVoiceprintMatch() {
+        guard !displayedText.isEmpty, !isMatchingVoiceprints else { return }
+        let currentText = displayedText
+        let segs = VoiceprintManager.extractSpeakerSegments(from: currentText, audioDuration: item.durationSeconds)
+        guard !segs.isEmpty else {
+            showToast("文稿中没有可匹配的说话人时间段")
+            return
+        }
+        isMatchingVoiceprints = true
+        Task {
+            let matched = await voiceprints.identifySpeakers(audioURL: normalizedURL, speakerSegments: segs)
+            isMatchingVoiceprints = false
+            if matched.isEmpty {
+                showToast("未发现匹配的常用说话人（可在设置调整灵敏度）")
+                return
+            }
+            var replaceMap: [String: String] = [:]
+            var summaryParts: [String] = []
+            for (oldLabel, hit) in matched {
+                if oldLabel != hit.name {
+                    replaceMap[oldLabel] = hit.name
+                }
+                summaryParts.append("\(hit.name)(\(Int(hit.score * 100))%)")
+            }
+            if !replaceMap.isEmpty {
+                let updated = VoiceprintManager.replaceSpeakerLabels(in: currentText, mapping: replaceMap)
+                speech.saveTranscript(updated, for: normalizedURL)
+                showToast("已识别并更新：\(summaryParts.joined(separator: "、"))")
+            } else {
+                showToast("已确认匹配：\(summaryParts.joined(separator: "、"))")
+            }
+        }
     }
 
     private func parseTimestampSeconds(_ s: String) -> TimeInterval? {
@@ -625,23 +818,63 @@ private struct TranscriptSheetView: View {
                     .background(Color.indigo.opacity(0.1), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
 
+                if let toast = voiceprintToast {
+                    HStack(spacing: 8) {
+                        Image(systemName: "person.wave.2.fill")
+                            .foregroundStyle(.teal)
+                        Text(toast)
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(.primary)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+                    .background(Color.teal.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .transition(.opacity)
+                }
+
                 // 主文稿展示区
                 if !displayedText.isEmpty {
                     let timelineItems = parseTimelineLines(from: displayedText)
                     let hasTimeline = !timelineItems.isEmpty
+                    let hasSpeakers = timelineItems.contains { $0.speaker != nil }
 
                     ScrollView {
                         VStack(alignment: .leading, spacing: 10) {
-                            HStack {
+                            HStack(spacing: 8) {
                                 Label(
                                     speech.lastEngineLabel.isEmpty ? "转写文稿" : "\(speech.lastEngineLabel)",
                                     systemImage: hasTimeline ? "person.2.wave.2.fill" : "sparkles"
                                 )
                                 .font(.caption.weight(.medium))
                                 .foregroundStyle(.teal)
+                                .lineLimit(1)
                                 Spacer()
+                                if hasSpeakers && !voiceprints.profiles.isEmpty && !isTranscribingThis {
+                                    Button {
+                                        runManualVoiceprintMatch()
+                                    } label: {
+                                        HStack(spacing: 4) {
+                                            if isMatchingVoiceprints {
+                                                ProgressView()
+                                                    .controlSize(.mini)
+                                            } else {
+                                                Image(systemName: "person.wave.2")
+                                                    .font(.caption2)
+                                            }
+                                            Text("识人")
+                                        }
+                                        .font(.caption.weight(.medium))
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background(Color.teal.opacity(0.14), in: Capsule())
+                                        .foregroundStyle(.teal)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(isMatchingVoiceprints)
+                                }
                                 if hasTimeline {
-                                    Button(forcePlainText ? "时间轴视图" : "纯文本") {
+                                    Button(forcePlainText ? "时间轴" : "纯文本") {
                                         forcePlainText.toggle()
                                     }
                                     .font(.caption.weight(.medium))
@@ -651,6 +884,11 @@ private struct TranscriptSheetView: View {
                                 }
                                 Text("\(displayedText.count) 字")
                                     .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                            if hasSpeakers && !forcePlainText {
+                                Text("点击说话人标签可批量改名并记住声纹，下次录音自动识别")
+                                    .font(.caption2)
                                     .foregroundStyle(.secondary)
                             }
                             Divider()
@@ -669,33 +907,46 @@ private struct TranscriptSheetView: View {
                                                 return true
                                             }()
 
-                                        VStack(alignment: .leading, spacing: 6) {
-                                            HStack(spacing: 8) {
+                                        VStack(alignment: .leading, spacing: 8) {
+                                            HStack(spacing: 10) {
                                                 if let spk = seg.speaker {
-                                                    Text(spk)
-                                                        .font(.caption2.weight(.semibold))
-                                                        .padding(.horizontal, 8)
-                                                        .padding(.vertical, 3)
-                                                        .background(speakerColor(for: seg.speakerIndex).opacity(0.15), in: Capsule())
+                                                    Button {
+                                                        let count = timelineItems.filter { $0.speaker == spk }.count
+                                                        taggingSpeaker = SpeakerTagTarget(id: spk, speakerLabel: spk, lineCount: count)
+                                                    } label: {
+                                                        HStack(spacing: 5) {
+                                                            Text(spk)
+                                                            Image(systemName: "pencil")
+                                                                .font(.system(size: 10, weight: .semibold))
+                                                                .opacity(0.8)
+                                                        }
+                                                        .font(.caption.weight(.semibold))
+                                                        .padding(.horizontal, 11)
+                                                        .padding(.vertical, 6)
+                                                        .background(speakerColor(for: seg.speakerIndex).opacity(0.16), in: Capsule())
                                                         .foregroundStyle(speakerColor(for: seg.speakerIndex))
+                                                        .contentShape(Capsule())
+                                                    }
+                                                    .buttonStyle(.borderless)
                                                 }
 
                                                 if let timeLabel = seg.timeLabel, let secs = seg.seconds {
                                                     Button {
                                                         jumpAndPlay(to: secs)
                                                     } label: {
-                                                        HStack(spacing: 3) {
+                                                        HStack(spacing: 4) {
                                                             Image(systemName: "play.fill")
-                                                                .font(.system(size: 8))
+                                                                .font(.system(size: 9))
                                                             Text(timeLabel)
-                                                                .font(.caption2.monospacedDigit().weight(.medium))
+                                                                .font(.caption.monospacedDigit().weight(.medium))
                                                         }
-                                                        .padding(.horizontal, 7)
-                                                        .padding(.vertical, 3)
+                                                        .padding(.horizontal, 9)
+                                                        .padding(.vertical, 6)
                                                         .background(Color.blue.opacity(isActive ? 0.22 : 0.1), in: Capsule())
                                                         .foregroundStyle(.blue)
+                                                        .contentShape(Capsule())
                                                     }
-                                                    .buttonStyle(.plain)
+                                                    .buttonStyle(.borderless)
                                                 }
 
                                                 Spacer()
@@ -707,17 +958,18 @@ private struct TranscriptSheetView: View {
                                                 .foregroundStyle(.primary)
                                                 .textSelection(.enabled)
                                                 .frame(maxWidth: .infinity, alignment: .leading)
+                                                .contentShape(Rectangle())
+                                                .onTapGesture {
+                                                    if let secs = seg.seconds {
+                                                        jumpAndPlay(to: secs)
+                                                    }
+                                                }
                                         }
                                         .padding(10)
                                         .background(
                                             isActive ? Color.blue.opacity(0.08) : Color(.tertiarySystemGroupedBackground).opacity(0.6),
                                             in: RoundedRectangle(cornerRadius: 12, style: .continuous)
                                         )
-                                        .onTapGesture {
-                                            if let secs = seg.seconds {
-                                                jumpAndPlay(to: secs)
-                                            }
-                                        }
                                     }
                                 }
                             } else {
@@ -839,6 +1091,195 @@ private struct TranscriptSheetView: View {
                     TranscriptionSettingsView(showsDoneButton: true)
                         .environmentObject(speech)
                 }
+            }
+            .sheet(item: $taggingSpeaker) { target in
+                SpeakerTagSheetView(
+                    originalLabel: target.speakerLabel,
+                    lineCount: target.lineCount,
+                    audioURL: normalizedURL,
+                    audioDuration: item.durationSeconds,
+                    transcriptText: displayedText
+                ) { newName, enrollResult in
+                    let updated = VoiceprintManager.replaceSpeakerLabels(
+                        in: displayedText,
+                        mapping: [target.speakerLabel: newName]
+                    )
+                    speech.saveTranscript(updated, for: normalizedURL)
+                    if let enrollMsg = enrollResult {
+                        showToast(enrollMsg)
+                    } else {
+                        showToast("已将「\(target.speakerLabel)」全部替换为「\(newName)」")
+                    }
+                }
+                .environmentObject(voiceprints)
+                .presentationDetents([.medium, .large])
+            }
+        }
+    }
+}
+
+private struct SpeakerTagSheetView: View {
+    let originalLabel: String
+    let lineCount: Int
+    let audioURL: URL
+    let audioDuration: Double
+    let transcriptText: String
+    let onSaved: (String, String?) -> Void
+
+    @EnvironmentObject private var voiceprints: VoiceprintManager
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var nameInput: String
+    @State private var rememberVoiceprint: Bool = true
+    @State private var isEnrolling: Bool = false
+    @State private var errorText: String?
+
+    init(
+        originalLabel: String,
+        lineCount: Int,
+        audioURL: URL,
+        audioDuration: Double,
+        transcriptText: String,
+        onSaved: @escaping (String, String?) -> Void
+    ) {
+        self.originalLabel = originalLabel
+        self.lineCount = lineCount
+        self.audioURL = audioURL
+        self.audioDuration = audioDuration
+        self.transcriptText = transcriptText
+        self.onSaved = onSaved
+        let isGeneric = originalLabel.hasPrefix("说话人") || originalLabel.lowercased().hasPrefix("speaker")
+        _nameInput = State(initialValue: isGeneric ? "" : originalLabel)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    HStack {
+                        Text("当前标签")
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text("\(originalLabel)（本篇 \(lineCount) 句）")
+                            .fontWeight(.medium)
+                    }
+
+                    TextField("输入姓名或称呼（如：我、张总、李经理）", text: $nameInput)
+                        .autocorrectionDisabled()
+                } header: {
+                    Text("标记说话人")
+                }
+
+                if !voiceprints.profiles.isEmpty {
+                    Section("常用说话人快捷选择") {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(voiceprints.profiles) { profile in
+                                    let isSelected = nameInput.trimmingCharacters(in: .whitespacesAndNewlines) == profile.name
+                                    Button {
+                                        nameInput = profile.name
+                                    } label: {
+                                        HStack(spacing: 4) {
+                                            Image(systemName: "person.fill")
+                                                .font(.caption2)
+                                            Text(profile.name)
+                                                .font(.subheadline.weight(.medium))
+                                        }
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 7)
+                                        .background(isSelected ? Color.blue : Color(.tertiarySystemFill), in: Capsule())
+                                        .foregroundStyle(isSelected ? .white : .primary)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.vertical, 4)
+                        }
+                    }
+                }
+
+                Section {
+                    Toggle(isOn: $rememberVoiceprint) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("记住声纹，下次自动识别")
+                            Text("使用本机内置 CAM++ 声纹模型提取特征，仅保存在手机本地，不上传云端")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .disabled(!voiceprints.isModelReady)
+                } footer: {
+                    if !voiceprints.isModelReady {
+                        Text("未检测到内置声纹模型，仅执行批量改名。")
+                    } else {
+                        Text("多次标记同一说话人会自动融合多条声纹样本，跨会议识别越用越准。")
+                    }
+                }
+
+                if let errorText {
+                    Section {
+                        Text(errorText)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                    }
+                }
+            }
+            .navigationTitle("标记说话人")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("取消") { dismiss() }
+                        .disabled(isEnrolling)
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    if isEnrolling {
+                        ProgressView()
+                    } else {
+                        Button("保存") {
+                            saveAction()
+                        }
+                        .fontWeight(.semibold)
+                        .disabled(nameInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
+            }
+        }
+    }
+
+    private func saveAction() {
+        let trimmed = nameInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        guard rememberVoiceprint && voiceprints.isModelReady else {
+            onSaved(trimmed, nil)
+            dismiss()
+            return
+        }
+
+        let segsMap = VoiceprintManager.extractSpeakerSegments(from: transcriptText, audioDuration: audioDuration)
+        let targetSegs = segsMap[originalLabel] ?? []
+
+        guard !targetSegs.isEmpty else {
+            onSaved(trimmed, "已替换为「\(trimmed)」（有效语音片段过短，未写入声纹）")
+            dismiss()
+            return
+        }
+
+        isEnrolling = true
+        errorText = nil
+        Task {
+            do {
+                let saved = try await voiceprints.enrollSpeaker(
+                    name: trimmed,
+                    audioURL: audioURL,
+                    segments: targetSegs
+                )
+                isEnrolling = false
+                onSaved(trimmed, "已记住「\(saved.name)」的声纹（共 \(saved.sampleCount) 条样本）")
+                dismiss()
+            } catch {
+                isEnrolling = false
+                errorText = "声纹提取失败：\(error.localizedDescription)"
             }
         }
     }

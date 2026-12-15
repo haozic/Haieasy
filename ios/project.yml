@@ -21,6 +21,7 @@ targets:
         INFOPLIST_FILE: R1Note/Info.plist
         PRODUCT_BUNDLE_IDENTIFIER: com.personal.r1note
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        COREML_CODEGEN_LANGUAGE: None
         GENERATE_INFOPLIST_FILE: "NO"
         CODE_SIGN_STYLE: Automatic
         TARGETED_DEVICE_FAMILY: "1"

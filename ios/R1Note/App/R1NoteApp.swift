@@ -6,6 +6,7 @@ struct R1NoteApp: App {
     @StateObject private var wifi = R1WifiServerManager()
     @StateObject private var audio = AudioPlayerManager()
     @StateObject private var speech = SpeechTranscriptionManager()
+    @StateObject private var voiceprints = VoiceprintManager()
 
     var body: some Scene {
         WindowGroup {
@@ -14,7 +15,9 @@ struct R1NoteApp: App {
                 .environmentObject(wifi)
                 .environmentObject(audio)
                 .environmentObject(speech)
+                .environmentObject(voiceprints)
                 .onAppear {
+                    speech.voiceprints = voiceprints
                     ble.onFileSaved = { _ in
                         Task { @MainActor in
                             audio.reloadRecordings()

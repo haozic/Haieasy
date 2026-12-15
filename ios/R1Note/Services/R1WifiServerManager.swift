@@ -335,8 +335,9 @@ final class R1WifiServerManager: ObservableObject {
         lastDownloadCancelled = true
     }
 
-    func deleteRemoteFile(_ file: R1RemoteFile) async {
-        guard isAuthenticated else { return }
+    @discardableResult
+    private func sendDeleteSingleFile(_ file: R1RemoteFile) async -> Bool {
+        guard isAuthenticated else { return false }
         let ok = await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
             deleteContinuation = cont
             sendFrame(cmder: 14, jsonDict: ["session": Int(file.sessionId), "scene": 0])
@@ -349,8 +350,37 @@ final class R1WifiServerManager: ObservableObject {
                 }
             }
         }
-        onLog?(ok ? "[Wi-Fi] 删除已确认" : "[Wi-Fi] 未收到删除确认，刷新核实", ok ? .success : .warning)
+        if ok {
+            remoteFiles.removeAll { $0.sessionId == file.sessionId }
+        }
+        onLog?(ok ? "[Wi-Fi] 删除已确认 (session=\(file.sessionId))" : "[Wi-Fi] 未收到删除确认，刷新核实", ok ? .success : .warning)
+        return ok
+    }
+
+    func deleteRemoteFile(_ file: R1RemoteFile) async {
+        guard isAuthenticated else { return }
+        _ = await sendDeleteSingleFile(file)
+        try? await Task.sleep(nanoseconds: 200_000_000)
         await refreshFileList()
+    }
+
+    func deleteRemoteFiles(_ files: [R1RemoteFile], progress: ((Int, Int) -> Void)? = nil) async -> Int {
+        guard isAuthenticated, !files.isEmpty else { return 0 }
+        let total = files.count
+        var deletedCount = 0
+        for (idx, file) in files.enumerated() {
+            guard isAuthenticated else { break }
+            progress?(idx + 1, total)
+            if await sendDeleteSingleFile(file) {
+                deletedCount += 1
+            }
+            if idx + 1 < total {
+                try? await Task.sleep(nanoseconds: 150_000_000)
+            }
+        }
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        await refreshFileList()
+        return deletedCount
     }
 
     // MARK: - WebSocket 连接与消息处理
