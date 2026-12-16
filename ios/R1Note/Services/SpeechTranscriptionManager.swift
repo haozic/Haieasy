@@ -109,6 +109,9 @@ struct CloudTranscriptionProfile: Identifiable, Codable, Equatable, Hashable {
     var endpoint: String
     var apiKey: String
     var model: String
+    var prompt: String
+    var extraParamsJSON: String
+    var extraHeadersJSON: String
 
     init(
         id: String,
@@ -116,7 +119,10 @@ struct CloudTranscriptionProfile: Identifiable, Codable, Equatable, Hashable {
         providerType: CloudProviderType = .openAIMultipart,
         endpoint: String,
         apiKey: String,
-        model: String
+        model: String,
+        prompt: String = "",
+        extraParamsJSON: String = "",
+        extraHeadersJSON: String = ""
     ) {
         self.id = id
         self.name = name
@@ -124,10 +130,13 @@ struct CloudTranscriptionProfile: Identifiable, Codable, Equatable, Hashable {
         self.endpoint = endpoint
         self.apiKey = apiKey
         self.model = model
+        self.prompt = prompt
+        self.extraParamsJSON = extraParamsJSON
+        self.extraHeadersJSON = extraHeadersJSON
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, name, providerType, endpoint, apiKey, model
+        case id, name, providerType, endpoint, apiKey, model, prompt, extraParamsJSON, extraHeadersJSON
     }
 
     init(from decoder: Decoder) throws {
@@ -137,6 +146,9 @@ struct CloudTranscriptionProfile: Identifiable, Codable, Equatable, Hashable {
         endpoint = try c.decode(String.self, forKey: .endpoint)
         apiKey = try c.decode(String.self, forKey: .apiKey)
         model = try c.decode(String.self, forKey: .model)
+        prompt = try c.decodeIfPresent(String.self, forKey: .prompt) ?? ""
+        extraParamsJSON = try c.decodeIfPresent(String.self, forKey: .extraParamsJSON) ?? ""
+        extraHeadersJSON = try c.decodeIfPresent(String.self, forKey: .extraHeadersJSON) ?? ""
         if let pt = try c.decodeIfPresent(CloudProviderType.self, forKey: .providerType) {
             providerType = pt
         } else if endpoint.lowercased().contains("dashscope") || model.lowercased().contains("qwen") {
@@ -144,6 +156,78 @@ struct CloudTranscriptionProfile: Identifiable, Codable, Equatable, Hashable {
         } else {
             providerType = .openAIMultipart
         }
+    }
+
+    var hasAdvancedOptions: Bool {
+        !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !extraParamsJSON.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !extraHeadersJSON.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    static func validateJSONObject(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        guard let data = trimmed.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data, options: []),
+              obj is [String: Any] else {
+            return "格式无效：请填写合法 JSON 对象，例如 {\"temperature\": 0}"
+        }
+        return nil
+    }
+
+    static func validateHeadersJSON(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        guard let data = trimmed.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data, options: []),
+              let dict = obj as? [String: Any] else {
+            return "格式无效：请填写合法 JSON 对象，例如 {\"X-API-Key\": \"xxx\"}"
+        }
+        for (k, v) in dict {
+            if k.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return "请求头名称不能为空"
+            }
+            if v is [String: Any] || v is [Any] || v is NSNull {
+                return "请求头「\(k)」的值必须为字符串或数字"
+            }
+        }
+        return nil
+    }
+
+    func parsedExtraParams() throws -> [String: Any] {
+        let trimmed = extraParamsJSON.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [:] }
+        guard let data = trimmed.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data, options: []),
+              let dict = obj as? [String: Any] else {
+            throw NSError(domain: "R1CloudSpeech", code: 400, userInfo: [NSLocalizedDescriptionKey: "自定义扩展参数 JSON 格式无效，请检查设置"])
+        }
+        return dict
+    }
+
+    func parsedExtraHeaders() throws -> [String: String] {
+        let trimmed = extraHeadersJSON.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [:] }
+        guard let data = trimmed.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data, options: []),
+              let dict = obj as? [String: Any] else {
+            throw NSError(domain: "R1CloudSpeech", code: 400, userInfo: [NSLocalizedDescriptionKey: "自定义请求头 JSON 格式无效，请检查设置"])
+        }
+        var result: [String: String] = [:]
+        for (k, v) in dict {
+            let cleanKey = k.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cleanKey.isEmpty else { continue }
+            if let s = v as? String {
+                result[cleanKey] = s
+            } else if let n = v as? NSNumber {
+                if CFGetTypeID(n) == CFBooleanGetTypeID() {
+                    result[cleanKey] = n.boolValue ? "true" : "false"
+                } else {
+                    result[cleanKey] = n.stringValue
+                }
+            }
+        }
+        return result
     }
 
     var effectiveProviderType: CloudProviderType {
@@ -747,10 +831,14 @@ final class SpeechTranscriptionManager: ObservableObject {
         guard let policyURL = URL(string: "https://dashscope.aliyuncs.com/api/v1/uploads?action=getPolicy&model=\(encodedModel)") else {
             throw NSError(domain: "R1CloudSpeech", code: 400, userInfo: [NSLocalizedDescriptionKey: "上传凭证接口地址无效"])
         }
+        let customHeaders = try profile.parsedExtraHeaders()
+        let extraParams = try profile.parsedExtraParams()
+
         var policyReq = URLRequest(url: policyURL)
         policyReq.httpMethod = "GET"
         policyReq.setValue(authHeader, forHTTPHeaderField: "Authorization")
         policyReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        applyCustomHeaders(customHeaders, to: &policyReq)
         policyReq.timeoutInterval = 30
 
         let (policyData, policyResp) = try await URLSession.shared.data(for: policyReq)
@@ -824,14 +912,28 @@ final class SpeechTranscriptionManager: ObservableObject {
         case .jaJP: hints = ["ja", "zh"]
         }
 
-        let submitPayload: [String: Any] = [
-            "model": modelName,
-            "input": ["file_urls": ["oss://\(ossKey)"]],
-            "parameters": [
-                "diarization_enabled": true,
-                "language_hints": hints
-            ]
+        var parameters: [String: Any] = [
+            "diarization_enabled": true,
+            "language_hints": hints
         ]
+        var submitPayload: [String: Any] = [
+            "model": modelName,
+            "input": ["file_urls": ["oss://\(ossKey)"]]
+        ]
+        if let nestedParams = extraParams["parameters"] as? [String: Any] {
+            for (k, v) in nestedParams {
+                if v is NSNull { parameters.removeValue(forKey: k) } else { parameters[k] = v }
+            }
+            for (k, v) in extraParams where k != "parameters" && k != "input" {
+                if v is NSNull { submitPayload.removeValue(forKey: k) } else { submitPayload[k] = v }
+            }
+        } else {
+            for (k, v) in extraParams {
+                if v is NSNull { parameters.removeValue(forKey: k) } else { parameters[k] = v }
+            }
+        }
+        submitPayload["parameters"] = parameters
+
         let submitBody = try JSONSerialization.data(withJSONObject: submitPayload, options: [])
         var submitReq = URLRequest(url: submitURL)
         submitReq.httpMethod = "POST"
@@ -839,6 +941,7 @@ final class SpeechTranscriptionManager: ObservableObject {
         submitReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
         submitReq.setValue("enable", forHTTPHeaderField: "X-DashScope-Async")
         submitReq.setValue("enable", forHTTPHeaderField: "X-DashScope-OssResourceResolve")
+        applyCustomHeaders(customHeaders, to: &submitReq)
         submitReq.timeoutInterval = 30
 
         let (subData, subResp) = try await performUpload(request: submitReq, body: submitBody)
@@ -867,6 +970,7 @@ final class SpeechTranscriptionManager: ObservableObject {
             var pollReq = URLRequest(url: taskURL)
             pollReq.httpMethod = "GET"
             pollReq.setValue(authHeader, forHTTPHeaderField: "Authorization")
+            applyCustomHeaders(customHeaders, to: &pollReq)
             pollReq.timeoutInterval = 20
 
             let (pollData, _) = try await URLSession.shared.data(for: pollReq)
@@ -1003,24 +1107,47 @@ final class SpeechTranscriptionManager: ObservableObject {
         }
         let dataURI = "data:audio/\(mimeSub);base64,\(chunkData.base64EncodedString())"
 
+        let customHeaders = try profile.parsedExtraHeaders()
+        let extraParams = try profile.parsedExtraParams()
+        let systemPrompt = profile.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+
         let modelName = profile.model.trimmingCharacters(in: .whitespacesAndNewlines)
         var asrOptions: [String: Any] = ["enable_itn": true]
         if let langCode = language.isoCode {
             asrOptions["language"] = langCode
         }
+        var parameters: [String: Any] = [
+            "result_format": "message"
+        ]
+        let knownASROptionKeys: Set<String> = ["enable_itn", "enable_lid", "language", "corpus"]
+
+        func mergeExtraIntoQwen(_ dict: [String: Any]) {
+            for (k, v) in dict {
+                if k == "asr_options", let nested = v as? [String: Any] {
+                    for (ak, av) in nested {
+                        if av is NSNull { asrOptions.removeValue(forKey: ak) } else { asrOptions[ak] = av }
+                    }
+                } else if k == "parameters", let nested = v as? [String: Any] {
+                    mergeExtraIntoQwen(nested)
+                } else if knownASROptionKeys.contains(k) {
+                    if v is NSNull { asrOptions.removeValue(forKey: k) } else { asrOptions[k] = v }
+                } else {
+                    if v is NSNull { parameters.removeValue(forKey: k) } else { parameters[k] = v }
+                }
+            }
+        }
+        mergeExtraIntoQwen(extraParams)
+        parameters["asr_options"] = asrOptions
 
         let payload: [String: Any] = [
             "model": modelName.isEmpty ? "qwen3-asr-flash" : modelName,
             "input": [
                 "messages": [
-                    ["role": "system", "content": [["text": ""]]],
+                    ["role": "system", "content": [["text": systemPrompt]]],
                     ["role": "user", "content": [["audio": dataURI]]]
                 ]
             ],
-            "parameters": [
-                "result_format": "message",
-                "asr_options": asrOptions
-            ]
+            "parameters": parameters
         ]
 
         let jsonData = try JSONSerialization.data(withJSONObject: payload, options: [])
@@ -1032,6 +1159,7 @@ final class SpeechTranscriptionManager: ObservableObject {
             let authValue = key.lowercased().hasPrefix("bearer ") ? key : "Bearer \(key)"
             req.setValue(authValue, forHTTPHeaderField: "Authorization")
         }
+        applyCustomHeaders(customHeaders, to: &req)
         req.timeoutInterval = 180
 
         let (respData, response) = try await performUpload(request: req, body: jsonData)
@@ -1101,14 +1229,48 @@ final class SpeechTranscriptionManager: ObservableObject {
             body.append(Data("\(value)\r\n".utf8))
         }
 
+        let customHeaders = try profile.parsedExtraHeaders()
+        let extraParams = try profile.parsedExtraParams()
+
+        var fieldOrder: [String] = []
+        var fieldValues: [String: [String]] = [:]
+        func setField(_ name: String, _ values: [String]) {
+            if fieldValues[name] == nil {
+                fieldOrder.append(name)
+            }
+            fieldValues[name] = values
+        }
+
         let modelName = profile.model.trimmingCharacters(in: .whitespacesAndNewlines)
         if !modelName.isEmpty {
-            appendField(name: "model", value: modelName)
+            setField("model", [modelName])
         }
         if let iso = language.openAIIsoCode {
-            appendField(name: "language", value: iso)
+            setField("language", [iso])
         }
-        appendField(name: "response_format", value: "json")
+        setField("response_format", ["json"])
+        let promptText = profile.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !promptText.isEmpty {
+            setField("prompt", [promptText])
+        }
+
+        for key in extraParams.keys.sorted() {
+            guard key != "file" else { continue }
+            let val = extraParams[key]!
+            if val is NSNull {
+                fieldValues.removeValue(forKey: key)
+                fieldOrder.removeAll { $0 == key }
+            } else {
+                setField(key, multipartFieldStrings(for: val, key: key))
+            }
+        }
+
+        for name in fieldOrder {
+            guard let vals = fieldValues[name] else { continue }
+            for v in vals {
+                appendField(name: name, value: v)
+            }
+        }
 
         body.append(Data("--\(boundary)\r\n".utf8))
         body.append(Data("Content-Disposition: form-data; name=\"file\"; filename=\"\(fileName)\"\r\n".utf8))
@@ -1125,6 +1287,7 @@ final class SpeechTranscriptionManager: ObservableObject {
             let authValue = key.lowercased().hasPrefix("bearer ") ? key : "Bearer \(key)"
             req.setValue(authValue, forHTTPHeaderField: "Authorization")
         }
+        applyCustomHeaders(customHeaders, to: &req, preserveContentType: true)
         req.timeoutInterval = 240
 
         let (respData, response) = try await performUpload(request: req, body: body)
@@ -1144,6 +1307,40 @@ final class SpeechTranscriptionManager: ObservableObject {
             return rawText
         }
         throw NSError(domain: "R1CloudSpeech", code: 3, userInfo: [NSLocalizedDescriptionKey: "接口返回为空或无法解析"])
+    }
+
+    private func applyCustomHeaders(_ headers: [String: String], to request: inout URLRequest, preserveContentType: Bool = false) {
+        for (k, v) in headers {
+            if preserveContentType && k.lowercased() == "content-type" {
+                continue
+            }
+            request.setValue(v, forHTTPHeaderField: k)
+        }
+    }
+
+    private func multipartFieldStrings(for value: Any, key: String) -> [String] {
+        if let s = value as? String { return [s] }
+        if let n = value as? NSNumber {
+            if CFGetTypeID(n) == CFBooleanGetTypeID() {
+                return [n.boolValue ? "true" : "false"]
+            }
+            return [n.stringValue]
+        }
+        if let arr = value as? [Any], key.hasSuffix("[]") {
+            return arr.compactMap { elem in
+                if let s = elem as? String { return s }
+                if let n = elem as? NSNumber {
+                    return CFGetTypeID(n) == CFBooleanGetTypeID() ? (n.boolValue ? "true" : "false") : n.stringValue
+                }
+                return nil
+            }
+        }
+        if JSONSerialization.isValidJSONObject(value),
+           let data = try? JSONSerialization.data(withJSONObject: value, options: []),
+           let str = String(data: data, encoding: .utf8) {
+            return [str]
+        }
+        return ["\(value)"]
     }
 
     private func performUpload(request: URLRequest, body: Data) async throws -> (Data, URLResponse) {

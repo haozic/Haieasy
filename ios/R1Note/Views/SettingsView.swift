@@ -311,7 +311,8 @@ struct TranscriptionSettingsView: View {
                                 if profile.isConfigured {
                                     let host = URL(string: profile.endpoint.trimmingCharacters(in: .whitespacesAndNewlines))?.host ?? profile.endpoint
                                     let modelPart = profile.model.trimmingCharacters(in: .whitespacesAndNewlines)
-                                    Text(modelPart.isEmpty ? host : "\(host) · \(modelPart)")
+                                    let advTag = profile.hasAdvancedOptions ? " · 含自定义参数" : ""
+                                    Text((modelPart.isEmpty ? host : "\(host) · \(modelPart)") + advTag)
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                         .lineLimit(1)
@@ -383,7 +384,11 @@ private struct CloudProfileEditorView: View {
     @State private var endpoint: String
     @State private var apiKey: String
     @State private var model: String
+    @State private var prompt: String
+    @State private var extraParamsJSON: String
+    @State private var extraHeadersJSON: String
     @State private var showKey: Bool = false
+    @State private var showAdvanced: Bool = false
 
     private let profileID: String
 
@@ -394,6 +399,33 @@ private struct CloudProfileEditorView: View {
         _endpoint = State(initialValue: profile.endpoint)
         _apiKey = State(initialValue: profile.apiKey)
         _model = State(initialValue: profile.model)
+        _prompt = State(initialValue: profile.prompt)
+        _extraParamsJSON = State(initialValue: profile.extraParamsJSON)
+        _extraHeadersJSON = State(initialValue: profile.extraHeadersJSON)
+        _showAdvanced = State(initialValue: profile.hasAdvancedOptions)
+    }
+
+    private var extraParamsError: String? {
+        CloudTranscriptionProfile.validateJSONObject(extraParamsJSON)
+    }
+
+    private var extraHeadersError: String? {
+        CloudTranscriptionProfile.validateHeadersJSON(extraHeadersJSON)
+    }
+
+    private var hasValidationError: Bool {
+        extraParamsError != nil || extraHeadersError != nil
+    }
+
+    private var extraParamsPlaceholder: String {
+        switch providerType {
+        case .dashscopeParaformer:
+            return #"{"speaker_count": 2, "disfluency_removal_enabled": true}"#
+        case .dashscopeQwenASR:
+            return #"{"enable_itn": false}"#
+        case .openAIMultipart:
+            return #"{"temperature": 0, "beam_size": 5}"#
+        }
     }
 
     private var draftProfile: CloudTranscriptionProfile {
@@ -403,7 +435,10 @@ private struct CloudProfileEditorView: View {
             providerType: providerType,
             endpoint: endpoint.trimmingCharacters(in: .whitespacesAndNewlines),
             apiKey: apiKey.trimmingCharacters(in: .whitespacesAndNewlines),
-            model: model.trimmingCharacters(in: .whitespacesAndNewlines)
+            model: model.trimmingCharacters(in: .whitespacesAndNewlines),
+            prompt: prompt.trimmingCharacters(in: .whitespacesAndNewlines),
+            extraParamsJSON: extraParamsJSON.trimmingCharacters(in: .whitespacesAndNewlines),
+            extraHeadersJSON: extraHeadersJSON.trimmingCharacters(in: .whitespacesAndNewlines)
         )
     }
 
@@ -490,6 +525,67 @@ private struct CloudProfileEditorView: View {
                 }
 
                 Section {
+                    DisclosureGroup("高级参数与请求头（可选）", isExpanded: $showAdvanced) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("提示词 / 热词 (Prompt)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            TextField("例如：人名、公司名或专业术语", text: $prompt, axis: .vertical)
+                                .lineLimit(2...4)
+                                .font(.subheadline)
+                            Text(providerType == .dashscopeParaformer
+                                 ? "Paraformer 暂不支持自由文本提示词，请在下方 JSON 中填写 vocabulary_id。"
+                                 : "OpenAI 兼容接口会作为 prompt 发送；百炼千问 ASR 会写入 system 语境提示。")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 4)
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("自定义扩展参数 (JSON)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            TextField(extraParamsPlaceholder, text: $extraParamsJSON, axis: .vertical)
+                                .lineLimit(3...6)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .font(.system(.caption, design: .monospaced))
+                            if let err = extraParamsError {
+                                Text(err)
+                                    .font(.caption2)
+                                    .foregroundStyle(.red)
+                            } else {
+                                Text("合并进请求体（可覆盖默认值；某字段设为 null 可移除默认项）。")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(.vertical, 4)
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("自定义请求头 (JSON)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            TextField(#"{"X-API-Key": "your-key"}"#, text: $extraHeadersJSON, axis: .vertical)
+                                .lineLimit(2...4)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .font(.system(.caption, design: .monospaced))
+                            if let err = extraHeadersError {
+                                Text(err)
+                                    .font(.caption2)
+                                    .foregroundStyle(.red)
+                            } else {
+                                Text("适用于自建反代、非标鉴权头或 Cloudflare Access 等场景。")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                }
+
+                Section {
                     Button {
                         let saved = draftProfile
                         speech.saveProfile(saved)
@@ -502,7 +598,7 @@ private struct CloudProfileEditorView: View {
                             .font(.body.weight(.semibold))
                             .frame(maxWidth: .infinity)
                     }
-                    .disabled(!draftProfile.isConfigured)
+                    .disabled(!draftProfile.isConfigured || hasValidationError)
                 }
             }
             .navigationTitle("编辑远程配置")
@@ -517,6 +613,7 @@ private struct CloudProfileEditorView: View {
                         dismiss()
                     }
                     .fontWeight(.semibold)
+                    .disabled(hasValidationError)
                 }
             }
         }

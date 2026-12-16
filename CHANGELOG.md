@@ -4,6 +4,21 @@
 
 ---
 
+## [v1.2.0] - 2026-12-16
+
+云端自定义转写模型高级参数升级（Android + iOS 双端同步）：全面支持热词提示词、自定义扩展 JSON 参数与自定义 HTTP 请求头。
+
+### 新增（Added）
+- **云端转写端点高级配置（Android + iOS）**：在「编辑云端配置」中新增可折叠的 **「高级参数与请求头（可选）」** 区域，老配置自动向后兼容、留空不改变默认行为：
+  - **提示词 / 热词 (`Prompt`)**：可直接填写人名、公司名与专业术语；OpenAI 兼容接口自动映射为 `prompt` 字段，阿里云百炼 `qwen3-asr-flash` 自动写入 `system` 语境提示；
+  - **自定义扩展参数 (`JSON`)**：实时语法校验，按协议智能合并并允许覆盖默认参数（设为 `null` 可移除默认项）：
+    - OpenAI 兼容 / 自建 Faster-Whisper：自动展开为 `multipart/form-data` 字段（如 `temperature`、`beam_size`、`vad_filter`、`timestamp_granularities[]`）；
+    - 阿里云百炼 `paraformer-v2`：合并至 `parameters`（如 `speaker_count`、`vocabulary_id`、`disfluency_removal_enabled`）；
+    - 阿里云百炼 `qwen3-asr-flash`：合并至 `parameters` / `asr_options`（如 `enable_itn`、`enable_lid`）；
+  - **自定义请求头 (`JSON`)**：支持添加或覆盖 HTTP Header（如 `X-API-Key`、Cloudflare Access 或自建反代鉴权头）。
+
+---
+
 ## [v1.1.0] - 2026-12-16
 
 新增端侧神经网络 **Silero VAD v5** 静音检测与无损 MP3 裁剪（Android + iOS 双端同步），有效节省云端转写费用并避免静音段大模型幻觉。

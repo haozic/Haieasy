@@ -83,11 +83,17 @@ data class CloudProfile(
     val endpoint: String,
     val apiKey: String,
     val model: String,
+    val prompt: String = "",
+    val extraParamsJson: String = "",
+    val extraHeadersJson: String = "",
 ) {
     val isConfigured: Boolean
         get() = endpoint.trim().isNotEmpty() && (providerType == CloudProviderType.OPENAI_MULTIPART || apiKey.trim().isNotEmpty())
 
     val displayName: String get() = name.trim().ifEmpty { "未命名端点" }
+
+    val hasAdvancedOptions: Boolean
+        get() = prompt.trim().isNotEmpty() || extraParamsJson.trim().isNotEmpty() || extraHeadersJson.trim().isNotEmpty()
 
     val effectiveProviderType: CloudProviderType
         get() {
@@ -102,6 +108,37 @@ data class CloudProfile(
             }
         }
 
+    fun parsedExtraParams(): JSONObject? {
+        val trimmed = extraParamsJson.trim()
+        if (trimmed.isEmpty()) return null
+        return try {
+            JSONObject(trimmed)
+        } catch (_: Exception) {
+            throw RuntimeException("自定义扩展参数 JSON 格式无效，请检查设置")
+        }
+    }
+
+    fun parsedExtraHeaders(): Map<String, String> {
+        val trimmed = extraHeadersJson.trim()
+        if (trimmed.isEmpty()) return emptyMap()
+        val obj = try {
+            JSONObject(trimmed)
+        } catch (_: Exception) {
+            throw RuntimeException("自定义请求头 JSON 格式无效，请检查设置")
+        }
+        val map = linkedMapOf<String, String>()
+        val iter = obj.keys()
+        while (iter.hasNext()) {
+            val rawKey = iter.next()
+            val cleanKey = rawKey.trim()
+            if (cleanKey.isEmpty()) continue
+            val v = obj.opt(rawKey)
+            if (v == null || v == JSONObject.NULL || v is JSONObject || v is JSONArray) continue
+            map[cleanKey] = v.toString()
+        }
+        return map
+    }
+
     fun toJson(): JSONObject = JSONObject()
         .put("id", id)
         .put("name", name)
@@ -109,8 +146,42 @@ data class CloudProfile(
         .put("endpoint", endpoint)
         .put("apiKey", apiKey)
         .put("model", model)
+        .put("prompt", prompt)
+        .put("extraParamsJSON", extraParamsJson)
+        .put("extraHeadersJSON", extraHeadersJson)
 
     companion object {
+        fun validateExtraParamsJson(raw: String): String? {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return null
+            return try {
+                JSONObject(trimmed)
+                null
+            } catch (_: Exception) {
+                "格式无效：请填写合法 JSON 对象，例如 {\"temperature\": 0}"
+            }
+        }
+
+        fun validateExtraHeadersJson(raw: String): String? {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return null
+            val obj = try {
+                JSONObject(trimmed)
+            } catch (_: Exception) {
+                return "格式无效：请填写合法 JSON 对象，例如 {\"X-API-Key\": \"xxx\"}"
+            }
+            val iter = obj.keys()
+            while (iter.hasNext()) {
+                val k = iter.next()
+                if (k.trim().isEmpty()) return "请求头名称不能为空"
+                val v = obj.opt(k)
+                if (v == null || v == JSONObject.NULL || v is JSONObject || v is JSONArray) {
+                    return "请求头「$k」的值必须为字符串或数字"
+                }
+            }
+            return null
+        }
+
         fun fromJson(obj: JSONObject): CloudProfile = CloudProfile(
             id = obj.optString("id", UUID.randomUUID().toString()),
             name = obj.optString("name", "远程配置"),
@@ -118,6 +189,9 @@ data class CloudProfile(
             endpoint = obj.optString("endpoint", ""),
             apiKey = obj.optString("apiKey", ""),
             model = obj.optString("model", ""),
+            prompt = obj.optString("prompt", ""),
+            extraParamsJson = obj.optString("extraParamsJSON", ""),
+            extraHeadersJson = obj.optString("extraHeadersJSON", ""),
         )
 
         fun defaultProfiles(): List<CloudProfile> = listOf(
@@ -548,10 +622,43 @@ class SpeechTranscriptionManager(context: Context) {
             "m4a" -> "mp4"
             else -> "mp3"
         }
+        val customHeaders = profile.parsedExtraHeaders()
+        val extraParams = profile.parsedExtraParams()
+        val systemPrompt = profile.prompt.trim()
+
         val b64 = Base64.getEncoder().encodeToString(chunk)
         val dataUri = "data:audio/$mime;base64,$b64"
         val asrOptions = JSONObject().put("enable_itn", true)
         language.isoCode?.let { asrOptions.put("language", it) }
+        val parameters = JSONObject().put("result_format", "message")
+        val knownAsrKeys = setOf("enable_itn", "enable_lid", "language", "corpus")
+
+        fun mergeIntoQwen(obj: JSONObject) {
+            val iter = obj.keys()
+            while (iter.hasNext()) {
+                val k = iter.next()
+                val v = obj.opt(k)
+                when {
+                    k == "asr_options" && v is JSONObject -> {
+                        val aIter = v.keys()
+                        while (aIter.hasNext()) {
+                            val ak = aIter.next()
+                            val av = v.opt(ak)
+                            if (av == null || av == JSONObject.NULL) asrOptions.remove(ak) else asrOptions.put(ak, av)
+                        }
+                    }
+                    k == "parameters" && v is JSONObject -> mergeIntoQwen(v)
+                    k in knownAsrKeys -> {
+                        if (v == null || v == JSONObject.NULL) asrOptions.remove(k) else asrOptions.put(k, v)
+                    }
+                    else -> {
+                        if (v == null || v == JSONObject.NULL) parameters.remove(k) else parameters.put(k, v)
+                    }
+                }
+            }
+        }
+        extraParams?.let { mergeIntoQwen(it) }
+        parameters.put("asr_options", asrOptions)
 
         val payload = JSONObject()
             .put("model", profile.model.trim().ifEmpty { "qwen3-asr-flash" })
@@ -560,13 +667,13 @@ class SpeechTranscriptionManager(context: Context) {
                 JSONObject().put(
                     "messages",
                     JSONArray()
-                        .put(JSONObject().put("role", "system").put("content", JSONArray().put(JSONObject().put("text", ""))))
+                        .put(JSONObject().put("role", "system").put("content", JSONArray().put(JSONObject().put("text", systemPrompt))))
                         .put(JSONObject().put("role", "user").put("content", JSONArray().put(JSONObject().put("audio", dataUri)))),
                 ),
             )
-            .put("parameters", JSONObject().put("result_format", "message").put("asr_options", asrOptions))
+            .put("parameters", parameters)
 
-        val (code, resp) = httpPostJson(profile.endpoint.trim(), payload.toString(), bearerHeader(profile.apiKey))
+        val (code, resp) = httpPostJson(profile.endpoint.trim(), payload.toString(), bearerHeader(profile.apiKey), customHeaders)
         if (code !in 200..299) {
             throw RuntimeException("百炼返回 $code：${extractError(resp)}")
         }
@@ -588,11 +695,13 @@ class SpeechTranscriptionManager(context: Context) {
     ): String {
         val auth = bearerHeader(profile.apiKey) ?: throw RuntimeException("请先填写百炼 API Key")
         val modelName = profile.model.trim().ifEmpty { "paraformer-v2" }
+        val customHeaders = profile.parsedExtraHeaders()
+        val extraParams = profile.parsedExtraParams()
 
         // Step 1: 获取百炼临时 OSS 上传凭证
         _state.update { it.copy(statusText = "正在申请百炼临时上传凭证...") }
         val policyUrl = "https://dashscope.aliyuncs.com/api/v1/uploads?action=getPolicy&model=${URLEncoder.encode(modelName, "UTF-8")}"
-        val (pCode, pResp) = httpGet(policyUrl, auth)
+        val (pCode, pResp) = httpGet(policyUrl, auth, customHeaders)
         if (pCode !in 200..299) throw RuntimeException("获取上传凭证失败 ($pCode)：${extractError(pResp)}")
         val d = JSONObject(pResp).optJSONObject("data") ?: throw RuntimeException("解析上传凭证失败")
         val uploadHost = d.getString("upload_host")
@@ -631,17 +740,44 @@ class SpeechTranscriptionManager(context: Context) {
             TranscriptLanguage.JA_JP -> JSONArray().put("ja").put("zh")
             else -> JSONArray().put("zh").put("en")
         }
+        val parameters = JSONObject().put("diarization_enabled", true).put("language_hints", hints)
         val submitPayload = JSONObject()
             .put("model", modelName)
             .put("input", JSONObject().put("file_urls", JSONArray().put("oss://$ossKey")))
-            .put("parameters", JSONObject().put("diarization_enabled", true).put("language_hints", hints))
+
+        if (extraParams != null) {
+            val nestedParams = extraParams.optJSONObject("parameters")
+            if (nestedParams != null) {
+                val pIter = nestedParams.keys()
+                while (pIter.hasNext()) {
+                    val k = pIter.next()
+                    val v = nestedParams.opt(k)
+                    if (v == null || v == JSONObject.NULL) parameters.remove(k) else parameters.put(k, v)
+                }
+                val topIter = extraParams.keys()
+                while (topIter.hasNext()) {
+                    val k = topIter.next()
+                    if (k == "parameters" || k == "input") continue
+                    val v = extraParams.opt(k)
+                    if (v == null || v == JSONObject.NULL) submitPayload.remove(k) else submitPayload.put(k, v)
+                }
+            } else {
+                val pIter = extraParams.keys()
+                while (pIter.hasNext()) {
+                    val k = pIter.next()
+                    val v = extraParams.opt(k)
+                    if (v == null || v == JSONObject.NULL) parameters.remove(k) else parameters.put(k, v)
+                }
+            }
+        }
+        submitPayload.put("parameters", parameters)
 
         val submitEndpoint = profile.endpoint.trim().ifEmpty { CloudProviderType.DASHSCOPE_PARAFORMER.defaultEndpoint }
-        val extraHeaders = mapOf(
+        val submitHeaders = linkedMapOf(
             "X-DashScope-Async" to "enable",
             "X-DashScope-OssResourceResolve" to "enable",
-        )
-        val (sCode, sResp) = httpPostJson(submitEndpoint, submitPayload.toString(), auth, extraHeaders)
+        ).apply { putAll(customHeaders) }
+        val (sCode, sResp) = httpPostJson(submitEndpoint, submitPayload.toString(), auth, submitHeaders)
         if (sCode !in 200..299) throw RuntimeException("提交转写任务失败 ($sCode)：${extractError(sResp)}")
         val taskId = JSONObject(sResp).optJSONObject("output")?.optString("task_id")
             ?.takeIf { it.isNotEmpty() } ?: throw RuntimeException("未返回有效 task_id")
@@ -653,7 +789,7 @@ class SpeechTranscriptionManager(context: Context) {
             delay(1500)
             val elapsed = ((System.currentTimeMillis() - startMs) / 1000L).toInt()
             _state.update { it.copy(statusText = "云端正在识别说话人与时间戳（已耗时 ${elapsed}s）...") }
-            val (_, tResp) = httpGet(taskUrl, auth)
+            val (_, tResp) = httpGet(taskUrl, auth, customHeaders)
             val out = runCatching { JSONObject(tResp).optJSONObject("output") }.getOrNull() ?: continue
             when (out.optString("task_status")) {
                 "SUCCEEDED" -> {
@@ -682,14 +818,40 @@ class SpeechTranscriptionManager(context: Context) {
         profile: CloudProfile,
         language: TranscriptLanguage,
     ): String {
+        val customHeaders = profile.parsedExtraHeaders()
+        val extraParams = profile.parsedExtraParams()
+
         var ep = profile.endpoint.trim().trimEnd('/')
         if (ep.lowercase(Locale.US).endsWith("/v1")) ep += "/audio/transcriptions"
-        val fields = linkedMapOf<String, String>()
-        profile.model.trim().takeIf { it.isNotEmpty() }?.let { fields["model"] = it }
-        language.openAICode?.let { fields["language"] = it }
-        fields["response_format"] = "json"
+        val fieldMap = linkedMapOf<String, List<String>>()
+        profile.model.trim().takeIf { it.isNotEmpty() }?.let { fieldMap["model"] = listOf(it) }
+        language.openAICode?.let { fieldMap["language"] = listOf(it) }
+        fieldMap["response_format"] = listOf("json")
+        profile.prompt.trim().takeIf { it.isNotEmpty() }?.let { fieldMap["prompt"] = listOf(it) }
+
+        if (extraParams != null) {
+            val iter = extraParams.keys()
+            while (iter.hasNext()) {
+                val k = iter.next()
+                if (k == "file") continue
+                val v = extraParams.opt(k)
+                if (v == null || v == JSONObject.NULL) {
+                    fieldMap.remove(k)
+                } else if (v is JSONArray && k.endsWith("[]")) {
+                    val items = mutableListOf<String>()
+                    for (i in 0 until v.length()) {
+                        val elem = v.opt(i)
+                        if (elem != null && elem != JSONObject.NULL) items.add(elem.toString())
+                    }
+                    fieldMap[k] = items
+                } else {
+                    fieldMap[k] = listOf(v.toString())
+                }
+            }
+        }
+        val flatFields = fieldMap.entries.flatMap { (k, vals) -> vals.map { k to it } }
         val mime = if (ext == "wav") "audio/wav" else "audio/mpeg"
-        val (code, resp) = httpPostMultipart(ep, bearerHeader(profile.apiKey), fields, "file", fileName, mime, chunk)
+        val (code, resp) = httpPostMultipartList(ep, bearerHeader(profile.apiKey), flatFields, "file", fileName, mime, chunk, customHeaders)
         if (code !in 200..299) throw RuntimeException("服务端返回 $code：${extractError(resp)}")
         return runCatching {
             val obj = JSONObject(resp)
@@ -736,13 +898,18 @@ class SpeechTranscriptionManager(context: Context) {
         return if (k.startsWith("Bearer ", ignoreCase = true)) k else "Bearer $k"
     }
 
-    private fun httpGet(urlStr: String, auth: String?): Pair<Int, String> {
+    private fun httpGet(
+        urlStr: String,
+        auth: String?,
+        extraHeaders: Map<String, String> = emptyMap(),
+    ): Pair<Int, String> {
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             connectTimeout = 20_000
             readTimeout = 30_000
             if (auth != null) setRequestProperty("Authorization", auth)
             setRequestProperty("Content-Type", "application/json")
+            extraHeaders.forEach { (k, v) -> setRequestProperty(k, v) }
         }
         return readHttpResponse(conn)
     }
@@ -774,6 +941,27 @@ class SpeechTranscriptionManager(context: Context) {
         fileName: String,
         mimeType: String,
         fileBytes: ByteArray,
+        extraHeaders: Map<String, String> = emptyMap(),
+    ): Pair<Int, String> = httpPostMultipartList(
+        urlStr = urlStr,
+        auth = auth,
+        fields = fields.entries.map { it.key to it.value },
+        fileField = fileField,
+        fileName = fileName,
+        mimeType = mimeType,
+        fileBytes = fileBytes,
+        extraHeaders = extraHeaders,
+    )
+
+    private fun httpPostMultipartList(
+        urlStr: String,
+        auth: String?,
+        fields: List<Pair<String, String>>,
+        fileField: String,
+        fileName: String,
+        mimeType: String,
+        fileBytes: ByteArray,
+        extraHeaders: Map<String, String> = emptyMap(),
     ): Pair<Int, String> {
         val boundary = "Boundary-${UUID.randomUUID()}"
         val body = ByteArrayOutputStream()
@@ -792,6 +980,11 @@ class SpeechTranscriptionManager(context: Context) {
             readTimeout = 240_000
             setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
             if (auth != null) setRequestProperty("Authorization", auth)
+            extraHeaders.forEach { (k, v) ->
+                if (!k.equals("Content-Type", ignoreCase = true)) {
+                    setRequestProperty(k, v)
+                }
+            }
             setFixedLengthStreamingMode(payload.size)
         }
         conn.outputStream.use { it.write(payload) }

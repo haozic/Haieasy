@@ -17,12 +17,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -450,8 +454,12 @@ private fun CloudProfilesPage(
                                 }
                             }
                             Text(
-                                if (profile.isConfigured) "${profile.effectiveProviderType.label} · ${profile.model}"
-                                else "点击填写 API Key 与端点",
+                                if (profile.isConfigured) {
+                                    val advTag = if (profile.hasAdvancedOptions) " · 含自定义参数" else ""
+                                    "${profile.effectiveProviderType.label} · ${profile.model}$advTag"
+                                } else {
+                                    "点击填写 API Key 与端点"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -488,16 +496,43 @@ private fun CloudProfileEditorDialog(
     var endpoint by remember { mutableStateOf(initial.endpoint) }
     var apiKey by remember { mutableStateOf(initial.apiKey) }
     var model by remember { mutableStateOf(initial.model) }
+    var prompt by remember { mutableStateOf(initial.prompt) }
+    var extraParamsJson by remember { mutableStateOf(initial.extraParamsJson) }
+    var extraHeadersJson by remember { mutableStateOf(initial.extraHeadersJson) }
     var showKey by remember { mutableStateOf(false) }
     var providerMenu by remember { mutableStateOf(false) }
+    var showAdvanced by remember { mutableStateOf(initial.hasAdvancedOptions) }
 
-    val draft = CloudProfile(initial.id, name, provider, endpoint, apiKey, model)
+    val extraParamsError = CloudProfile.validateExtraParamsJson(extraParamsJson)
+    val extraHeadersError = CloudProfile.validateExtraHeadersJson(extraHeadersJson)
+    val hasValidationError = extraParamsError != null || extraHeadersError != null
+
+    val extraParamsPlaceholder = when (provider) {
+        CloudProviderType.DASHSCOPE_PARAFORMER -> """{"speaker_count": 2, "disfluency_removal_enabled": true}"""
+        CloudProviderType.DASHSCOPE_QWEN_ASR -> """{"enable_itn": false}"""
+        CloudProviderType.OPENAI_MULTIPART -> """{"temperature": 0, "beam_size": 5}"""
+    }
+
+    val draft = CloudProfile(
+        id = initial.id,
+        name = name.trim().ifEmpty { "未命名端点" },
+        providerType = provider,
+        endpoint = endpoint.trim(),
+        apiKey = apiKey.trim(),
+        model = model.trim(),
+        prompt = prompt.trim(),
+        extraParamsJson = extraParamsJson.trim(),
+        extraHeadersJson = extraHeadersJson.trim(),
+    )
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("编辑云端转写端点") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("配置名称") }, singleLine = true)
 
                 Column {
@@ -532,6 +567,75 @@ private fun CloudProfileEditorDialog(
                 )
                 OutlinedTextField(value = model, onValueChange = { model = it }, label = { Text("模型名称") }, singleLine = true)
 
+                HorizontalDivider()
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showAdvanced = !showAdvanced }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        "高级参数与请求头（可选）",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Icon(
+                        imageVector = if (showAdvanced) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                }
+
+                if (showAdvanced) {
+                    OutlinedTextField(
+                        value = prompt,
+                        onValueChange = { prompt = it },
+                        label = { Text("提示词 / 热词 (Prompt)") },
+                        placeholder = { Text("人名、公司名或专业术语") },
+                        supportingText = {
+                            Text(
+                                if (provider == CloudProviderType.DASHSCOPE_PARAFORMER)
+                                    "Paraformer 请在下方 JSON 中填写 vocabulary_id"
+                                else
+                                    "OpenAI 作为 prompt 发送；千问 ASR 写入 system 语境提示",
+                            )
+                        },
+                        minLines = 2,
+                        maxLines = 4,
+                    )
+
+                    OutlinedTextField(
+                        value = extraParamsJson,
+                        onValueChange = { extraParamsJson = it },
+                        label = { Text("自定义扩展参数 (JSON)") },
+                        placeholder = { Text(extraParamsPlaceholder, fontFamily = FontFamily.Monospace) },
+                        isError = extraParamsError != null,
+                        supportingText = {
+                            Text(extraParamsError ?: "合并进请求体并可覆盖默认值；设为 null 可移除默认项")
+                        },
+                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        minLines = 2,
+                        maxLines = 5,
+                    )
+
+                    OutlinedTextField(
+                        value = extraHeadersJson,
+                        onValueChange = { extraHeadersJson = it },
+                        label = { Text("自定义请求头 (JSON)") },
+                        placeholder = { Text("""{"X-API-Key": "your-key"}""", fontFamily = FontFamily.Monospace) },
+                        isError = extraHeadersError != null,
+                        supportingText = {
+                            Text(extraHeadersError ?: "适用于自建反代、非标鉴权头或 Cloudflare Access")
+                        },
+                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        minLines = 2,
+                        maxLines = 4,
+                    )
+                }
+
                 if (canDelete) {
                     TextButton(onClick = onDelete) {
                         Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error)
@@ -542,7 +646,10 @@ private fun CloudProfileEditorDialog(
             }
         },
         confirmButton = {
-            Button(onClick = { onSave(draft, true) }) { Text("保存并设为当前") }
+            Button(
+                onClick = { onSave(draft, true) },
+                enabled = !hasValidationError,
+            ) { Text("保存并设为当前") }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("取消") }
