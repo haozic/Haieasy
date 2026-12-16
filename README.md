@@ -94,6 +94,12 @@ python python/r1_cli.py usb off
   - **有 Mac**：打开 `ios/R1Note.xcodeproj`，在 `Signing & Capabilities` 选自己的个人 Apple ID，改个专属 `Bundle Identifier` 后插上 iPhone 按 `Cmd + R` 运行（个人免费证书每 7 天续签一次，已保存的录音不会丢）；
   - **只有 Windows + iPhone（无 Mac）**：Fork 本仓库后在 GitHub Actions 运行 `.github/workflows/build-ipa.yml`，下载生成的无签名 `R1Note-unsigned.ipa`，在 Windows 上通过 **Sideloadly / AltStore** 用个人 Apple ID 自签装入 iPhone。
 
+### 免费账号续签
+
+免费 Apple ID 签名通常每 7 天过期。推荐通过 **AltStore Classic + 电脑上的 AltServer** 在同一局域网尝试后台续签。电脑需保持运行 AltServer，开启 Wi-Fi 同步；也可通过 USB 连接手动刷新。后台刷新不保证每次成功，请留意剩余天数。
+
+详细步骤见 [iOS 自动续签与故障排查](ios/README.md#免费账号自动续签推荐-altstore-classic)。续签时请勿先卸载 App，建议提前备份本地录音和文稿。
+
 ---
 
 ## 快速上手 C：Android 纯原生客户端（[android/](android)）
