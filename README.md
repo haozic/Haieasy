@@ -89,7 +89,7 @@ python python/r1_cli.py usb off
 ## 快速上手 B：iPhone 纯原生客户端（[ios/](ios)）
 
 `ios/` 目录内置了一套零第三方依赖的 SwiftUI iOS 客户端（`R1Note`）：
-- **无第三方库**：内置纯 Apple `Network.framework`（`NWListener` + `NWProtocolWebSocket`）Wi-Fi 热点高速传输、`AVAudioPlayer` 原生 MP3 直播、实机实体按键录音同步与时间戳校准、**卡内/本地双端多选批量删除**，以及 **多引擎语音转写 + 内置端侧 CoreML `CAM++` 常用说话人声纹自动识别**（支持 Apple 端侧转写、阿里云百炼 `paraformer-v2` 说话人分离+可点击跳转时间轴+跨会议自动识人、阿里云百炼 `qwen3-asr-flash` 自动无损 MP3 分片，以及任意 OpenAI 兼容 Whisper 端点）；
+- **无第三方库**：内置纯 Apple `Network.framework`（`NWListener` + `NWProtocolWebSocket`）Wi-Fi 热点高速传输、`AVAudioPlayer` 原生 MP3 直播、实机实体按键录音同步与时间戳校准、**卡内/本地双端多选批量删除**、**端侧 CoreML Silero VAD v5 静音无损裁剪**，以及 **多引擎语音转写 + 端侧 CoreML `CAM++` 常用说话人声纹自动识别**（支持 Apple 端侧转写、阿里云百炼 `paraformer-v2` / `qwen3-asr-flash` 与任意 OpenAI 兼容端点，支持自定义提示词、扩展 JSON 参数与自定义请求头）；
 - **免费个人 Apple ID 即可自签安装（无需购买 ¥688 开发者账号）**：
   - **有 Mac**：打开 `ios/R1Note.xcodeproj`，在 `Signing & Capabilities` 选自己的个人 Apple ID，改个专属 `Bundle Identifier` 后插上 iPhone 按 `Cmd + R` 运行（个人免费证书每 7 天续签一次，已保存的录音不会丢）；
   - **只有 Windows + iPhone（无 Mac）**：Fork 本仓库后在 GitHub Actions 运行 `.github/workflows/build-ipa.yml`，下载生成的无签名 `R1Note-unsigned.ipa`，在 Windows 上通过 **Sideloadly / AltStore** 用个人 Apple ID 自签装入 iPhone。
@@ -106,8 +106,43 @@ python python/r1_cli.py usb off
 
 `android/` 目录提供完整的 **Kotlin + Jetpack Compose** 原生安卓客户端（支持 Android 8.0+，无证书过期烦恼）：
 - **一键自动加入录音卡 Wi-Fi 热点**（Android 10+ 原生 `WifiNetworkSpecifier` 弹窗直连）+ 内置 TCP `8081` 高速 WebSocket 服务端；
-- 完整支持 BLE 扫描连接、自动校时、实体按键录音同步、U 盘模式、**多选批量删除/批量导出**、本地 MP3 播放倍速分享，以及 **阿里云百炼（`paraformer-v2` 说话人+时间戳 / `qwen3-asr-flash` 自动分片）与 OpenAI 兼容云转写**；
-- **零环境直接装 APK**：前往 [GitHub Releases](https://github.com/wrlm/Haieasy/releases)（或 Actions → `Build Android APK`）下载 `R1Note-android.apk` 直接安装到手机即可使用（仅打包主流 64 位 `arm64-v8a` 架构并启用 R8 瘦身，详见 [android/README.md](android/README.md)）。
+- 完整支持 BLE 扫描连接、自动校时、实体按键录音同步、U 盘模式、**多选批量删除/批量导出**、本地 MP3 播放倍速分享、**端侧 ONNX Silero VAD v5 静音无损裁剪**，以及 **阿里云百炼（`paraformer-v2` 说话人+时间戳 / `qwen3-asr-flash` 自动分片）与 OpenAI 兼容云转写**（支持自定义提示词、扩展 JSON 参数与自定义请求头）；
+- **零环境直接装 APK**：前往 [GitHub Releases](https://github.com/wrlm/Haieasy/releases)（或 Actions → `Build Android APK`）下载 `R1Note-android.apk` 直接安装到手机即可使用（约 `9.4 MB`，仅打包主流 64 位 `arm64-v8a` 架构并启用 R8 与原生库压缩瘦身，详见 [android/README.md](android/README.md)）。
+
+---
+
+## 🎙️ 云端转写与自定义模型高级参数使用说明
+
+iOS 与 Android 端均内置了 **端侧 Silero VAD v5 静音裁剪**（默认开启，可在「设置 → 转写引擎」调整 `2s / 3s / 5s` 阈值或关闭；纯底噪/空白录音会直接拦截不扣费，并保留「忽略检测，仍强制上传」兜底按钮）以及多套云端转写端点管理。
+
+### 自定义高级参数与请求头（iOS + Android 通用）
+
+进入 **「设置 → 转写引擎 → 点击任意云端配置 → 展开『高级参数与请求头（可选）』」**，以下三项均默认留空，不填即保持默认请求行为：
+
+1. **提示词 / 热词（Prompt）**
+   - 直接填写人名、公司名、行业术语或会议主题（普通文本，无需 JSON）；
+   - **OpenAI 兼容 / 自建 Whisper**：自动作为表单字段 `prompt` 发送；
+   - **阿里云百炼 `qwen3-asr-flash`**：自动填入 `system` 语境提示；
+   - *(注：`paraformer-v2` 不支持自由文本提示词，请在下方 JSON 中配置 `vocabulary_id`。)*
+2. **自定义扩展参数（JSON 对象，保存前自动校验格式）**
+   - 按协议自动合并进请求体，并**允许覆盖默认值**；将某个默认字段设为 `null` 可从请求中**彻底移除**该字段（例如 `{"language": null}`）：
+   - **OpenAI 兼容 / Groq / 自建 Faster-Whisper**（展开为 `multipart/form-data` 字段；键名以 `[]` 结尾的数组会自动拆分为同名多字段）：
+     ```json
+     {"temperature": 0, "beam_size": 5, "vad_filter": true}
+     ```
+   - **阿里云百炼 `paraformer-v2`**（合并至 `parameters`，如指定说话人数、去口语词、绑定热词表）：
+     ```json
+     {"speaker_count": 2, "disfluency_removal_enabled": true, "vocabulary_id": "your-vocab-id"}
+     ```
+   - **阿里云百炼 `qwen3-asr-flash`**（合并至 `parameters` / `asr_options`）：
+     ```json
+     {"enable_itn": false, "enable_lid": true}
+     ```
+3. **自定义请求头（JSON 对象，保存前自动校验格式）**
+   - 用于自建反代、非标鉴权头或 Cloudflare Access 等场景（不会覆盖 multipart 边界头）：
+     ```json
+     {"X-API-Key": "your-secret", "CF-Access-Client-Id": "xxxx"}
+     ```
 
 ---
 

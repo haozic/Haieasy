@@ -14,15 +14,26 @@
    - 内置纯标准库 RFC 6455 WebSocket 服务端（TCP `8081`），适配实机 `cmder=2 {"Status":1}` 鉴权与 `"client ping"` 文本心跳。
 3. **本地录音库与多引擎云端转写**：
    - 原生 `MediaPlayer` 播放、进度条拖动、快进/快退 10 秒、`1.0x~2.0x` 倍速、重命名、单删与多选批量删除、一键系统分享；
-   - 支持 **阿里云百炼 `paraformer-v2`（说话人分离 + 句级时间戳 + 点击跳播 + 整篇批量改名）**、**阿里云百炼 `qwen3-asr-flash`（内置纯 Kotlin 无损 MP3 自动分片器）** 与任意 **OpenAI 兼容 Whisper 端点**。
+   - 支持 **阿里云百炼 `paraformer-v2`（说话人分离 + 句级时间戳 + 点击跳播 + 整篇批量改名）**、**阿里云百炼 `qwen3-asr-flash`（内置纯 Kotlin 无损 MP3 自动分片器）** 与任意 **OpenAI 兼容 Whisper 端点**，且所有云端配置均支持**提示词/热词、自定义扩展 JSON 参数与自定义 HTTP 请求头**。
 4. **端侧 Silero VAD v5 静音裁剪（ONNX Runtime）**：
    - 云转写前在本地自动检测有效人声：空白/纯底噪录音直接拦截不扣费（保留强制上传兜底），长静音段（默认 `> 3s`，可在设置调整）按 MP3 帧无损裁剪，并自动将云端返回的句级时间戳精确映射回原录音真实时间。
 
 ## 获取 APK（无需安装 Android Studio）
 
-1. **推荐直接下载**：前往仓库 [GitHub Releases](https://github.com/wrlm/Haieasy/releases) 直接下载最新 **`R1Note-android.apk`**（无需登录 GitHub；针对主流 64 位 `arm64-v8a` 手机优化瘦身）；
+1. **推荐直接下载**：前往仓库 [GitHub Releases](https://github.com/wrlm/Haieasy/releases) 直接下载最新 **`R1Note-android.apk`**（无需登录 GitHub；仅打包主流 64 位 `arm64-v8a` 并启用 R8 与原生库压缩瘦身，约 `9.4 MB`）；
 2. **开发版构建**：也可打开 **GitHub Actions → `Build Android APK`**，下载最新构建产物 `R1Note-android-apk` 解压获取；
 3. 直接安装到 Android 手机即可（默认使用调试签名，无需开发者账号、无 7 天过期限制）。
+
+## 云端转写自定义参数与请求头
+
+进入 **「设置 → 云端转写配置 → 点击任意端点 → 展开『高级参数与请求头（可选）』」**（默认留空，填写 JSON 时实时校验语法）：
+
+- **提示词 / 热词 (`Prompt`)**：直接输入人名、公司名或专业术语；OpenAI 兼容接口作为 `prompt` 发出，百炼 `qwen3-asr-flash` 写入 `system` 语境提示。
+- **自定义扩展参数 (`JSON`)**：按协议合并并可覆盖请求默认字段（某字段设为 `null` 可移除默认项）：
+  - OpenAI / 自建 Whisper：`{"temperature": 0, "beam_size": 5, "vad_filter": true}`
+  - 百炼 `paraformer-v2`：`{"speaker_count": 2, "disfluency_removal_enabled": true, "vocabulary_id": "xxx"}`
+  - 百炼 `qwen3-asr-flash`：`{"enable_itn": false}`
+- **自定义请求头 (`JSON`)**：用于自建反代、非标鉴权头或 Cloudflare Access，如 `{"X-API-Key": "xxx"}`。
 
 ## 设备 Token 管理、老用户换绑与多端互通
 

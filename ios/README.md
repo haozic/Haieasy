@@ -25,7 +25,8 @@
    - **阿里云百炼会议转写（`paraformer-v2`）**：整段直传百炼临时 OSS，异步返回**句级毫秒时间戳 + 多说话人分离**，文稿页自动渲染彩色说话人时间轴，点击正文/时间跳转播放；
    - **端侧 CoreML 常用说话人声纹库（`CAMPlus.mlpackage`，约 14 MB）**：内置阿里达摩院 3D-Speaker CAM++ 中英 16 kHz 192 维声纹模型 + 纯 Swift `vDSP` Kaldi FBank。在文稿中点击任意「说话人 1 ✎」标签即可整篇批量改名并记住本机声纹（支持最多 8 条样本融合，越用越准），下次新录音转写后自动认出真实姓名，也支持对历史录音一键离线「识人」；
    - **阿里云百炼极速转写（`qwen3-asr-flash`）**：内置纯 Swift **无损 MP3 帧边界自动分片器**（每 2.5 分钟自动切片流式出字），长录音无需手动切割；
-   - **OpenAI 兼容接口（Whisper / Groq / 自建 Faster-Whisper / Whisper.cpp）**：支持自定义端点、模型与 API Key，可在「设置 → 语音转写引擎」保存多套配置随时切换。
+   - **端侧 CoreML Silero VAD v5 静音裁剪（`SileroVAD.mlpackage`，约 1.2 MB）**：云转写前在本地自动过滤纯底噪/空白录音（支持一键强制上传兜底），无损裁剪长静音段（默认 `> 3s`）并精确将云端句级时间戳还原回原录音真实时间，兼顾省费与声纹对齐；
+   - **OpenAI 兼容接口（Whisper / Groq / 自建 Faster-Whisper / Whisper.cpp）**：支持自定义端点、模型与 API Key，所有云端配置均支持**提示词/热词、自定义扩展 JSON 参数与自定义 HTTP 请求头**，可在「设置 → 语音转写引擎」保存多套配置随时切换。
 6. **卡内与本地双端多选批量删除**：
    - 录音卡页与本地录音页均支持点击「选择」多选/全选，一键批量删除或批量导出（同步清理配对 `.txt` 文稿），并修复了删光最后一条卡内录音后列表不清空的问题。
 
@@ -46,6 +47,19 @@
 2. 进入仓库 **Actions** 页面运行 `Build Unsigned iOS IPA`（工作流文件位于 `.github/workflows/build-ipa.yml`）；
 3. 下载编译产物并解压得到 `R1Note-unsigned.ipa`；
 4. 在 Windows 上用 **Sideloadly** 或 **AltStore**（使用个人免费 Apple ID）自签安装到 iPhone。
+
+---
+
+## 云端转写自定义参数与请求头
+
+进入 **「设置 → 语音转写 → 转写引擎与云端点 → 编辑任意远程配置 → 展开『高级参数与请求头（可选）』」**（默认留空不生效，填写后会实时校验 JSON 语法）：
+
+- **提示词 / 热词 (`Prompt`)**：直接输入人名或专有名词；OpenAI 兼容接口作为 `prompt` 发出，百炼 `qwen3-asr-flash` 写入 `system` 语境提示。
+- **自定义扩展参数 (`JSON`)**：合并并可覆盖请求默认字段（设为 `null` 可移除默认字段）：
+  - OpenAI / 自建 Whisper：`{"temperature": 0, "beam_size": 5, "vad_filter": true}`
+  - 百炼 `paraformer-v2`：`{"speaker_count": 2, "disfluency_removal_enabled": true, "vocabulary_id": "xxx"}`
+  - 百炼 `qwen3-asr-flash`：`{"enable_itn": false}`
+- **自定义请求头 (`JSON`)**：适用于自建网关、非标鉴权头或 Cloudflare Access，如 `{"X-API-Key": "xxx"}`。
 
 ---
 
