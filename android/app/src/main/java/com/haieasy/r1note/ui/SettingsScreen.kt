@@ -57,6 +57,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.haieasy.r1note.protocol.R1Constants
+import com.haieasy.r1note.protocol.R1Protocol
 import com.haieasy.r1note.service.CloudProfile
 import com.haieasy.r1note.service.CloudProviderType
 import com.haieasy.r1note.service.R1BluetoothManager
@@ -122,7 +123,9 @@ private fun SettingsMainPage(
     val bleState by ble.state.collectAsState()
     val speechState by speech.state.collectAsState()
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     var showUnbindAlert by remember { mutableStateOf(false) }
+    var showRegenerateTokenAlert by remember { mutableStateOf(false) }
 
     Column(modifier = Modifier.fillMaxSize()) {
         TopAppBar(title = { Text("设置", fontWeight = FontWeight.Bold) })
@@ -158,12 +161,19 @@ private fun SettingsMainPage(
             }
 
             item {
-                SectionCard(title = "设备鉴权（多端互通 Token）") {
+                SectionCard(title = "设备鉴权（本机专属随机 Token）") {
                     OutlinedTextField(
                         value = bleState.rawToken,
                         onValueChange = { ble.updateRawToken(it) },
                         label = { Text("本地绑定凭证 (raw_token)") },
                         singleLine = true,
+                        trailingIcon = {
+                            TextButton(onClick = {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cm.setPrimaryClip(ClipData.newPlainText("R1 Token", bleState.rawToken))
+                                Toast.makeText(context, "已复制当前凭证", Toast.LENGTH_SHORT).show()
+                            }) { Text("复制") }
+                        },
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Spacer(Modifier.height(10.dp))
@@ -174,12 +184,22 @@ private fun SettingsMainPage(
                             onCheckedChange = { ble.updateDirectToken(it) },
                         )
                     }
-                    TextButton(onClick = {
-                        ble.updateRawToken(R1Constants.DEFAULT_RAW_TOKEN)
-                        ble.updateDirectToken(false)
-                    }) {
-                        Text("恢复默认凭证 (${R1Constants.DEFAULT_RAW_TOKEN})")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = { showRegenerateTokenAlert = true }) {
+                            Text("重新生成随机凭证")
+                        }
+                        TextButton(onClick = {
+                            ble.updateRawToken(R1Constants.DEFAULT_RAW_TOKEN)
+                            ble.updateDirectToken(false)
+                        }) {
+                            Text("使用通用兼容凭证", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
+                    Text(
+                        "首次打开已自动生成本机专属随机 Token，避免与他人设备串连。换机或与电脑端互通时，点「复制」填入另一端即可。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
 
@@ -261,6 +281,25 @@ private fun SettingsMainPage(
             },
             dismissButton = {
                 TextButton(onClick = { showUnbindAlert = false }) { Text("取消") }
+            },
+        )
+    }
+
+    if (showRegenerateTokenAlert) {
+        AlertDialog(
+            onDismissRequest = { showRegenerateTokenAlert = false },
+            title = { Text("生成新的专属随机凭证？") },
+            text = { Text("若录音卡已经绑定了当前 Token，更换新 Token 前请先导出重要录音并执行一次「强制解绑」，再使用新 Token 重新连接。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showRegenerateTokenAlert = false
+                    ble.updateRawToken(R1Protocol.generateRandomToken())
+                    ble.updateDirectToken(false)
+                    Toast.makeText(context, "已生成新的随机凭证", Toast.LENGTH_SHORT).show()
+                }) { Text("生成新凭证", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRegenerateTokenAlert = false }) { Text("取消") }
             },
         )
     }

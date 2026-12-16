@@ -51,7 +51,20 @@ enum R1ConnectionState: Equatable {
 @MainActor
 final class R1BluetoothManager: NSObject, ObservableObject {
     // MARK: - 持久化配置
-    @Published var rawToken: String = UserDefaults.standard.string(forKey: "r1_raw_token") ?? R1Constants.defaultRawToken {
+    /// 首次打开自动生成本机专属随机 Token；已连过卡的老用户升级时保留原默认 Token 避免断连
+    private static func loadOrInitializeRawToken() -> String {
+        let defaults = UserDefaults.standard
+        if let saved = defaults.string(forKey: "r1_raw_token"),
+           !saved.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return saved
+        }
+        let hasExistingDevice = !(defaults.string(forKey: "r1_saved_peripheral_id") ?? "").isEmpty
+        let initial = hasExistingDevice ? R1Constants.defaultRawToken : R1Protocol.generateRandomToken()
+        defaults.set(initial, forKey: "r1_raw_token")
+        return initial
+    }
+
+    @Published var rawToken: String = R1BluetoothManager.loadOrInitializeRawToken() {
         didSet { UserDefaults.standard.set(rawToken, forKey: "r1_raw_token") }
     }
     @Published var useDirectTokenBytes: Bool = UserDefaults.standard.bool(forKey: "r1_use_direct_token") {

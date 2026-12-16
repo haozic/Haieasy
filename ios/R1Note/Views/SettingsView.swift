@@ -6,6 +6,8 @@ struct SettingsView: View {
     @EnvironmentObject private var speech: SpeechTranscriptionManager
     @EnvironmentObject private var voiceprints: VoiceprintManager
     @State private var showUnbindAlert = false
+    @State private var copiedToken = false
+    @State private var showRegenerateTokenAlert = false
 
     var body: some View {
         NavigationStack {
@@ -38,9 +40,22 @@ struct SettingsView: View {
 
                 Section {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("本地绑定凭证 (Token)")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                        HStack {
+                            Text("本地绑定凭证 (Token)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button(copiedToken ? "已复制" : "复制") {
+                                UIPasteboard.general.string = ble.rawToken
+                                copiedToken = true
+                                Task {
+                                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                                    copiedToken = false
+                                }
+                            }
+                            .font(.caption.weight(.medium))
+                            .buttonStyle(.borderless)
+                        }
                         TextField("输入 raw_token", text: $ble.rawToken)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
@@ -49,14 +64,19 @@ struct SettingsView: View {
 
                     Toggle("直接使用 16 字节原始凭证", isOn: $ble.useDirectTokenBytes)
 
-                    Button("恢复默认凭证") {
+                    Button("重新生成专属随机凭证") {
+                        showRegenerateTokenAlert = true
+                    }
+
+                    Button("使用通用兼容凭证 (\(R1Constants.defaultRawToken))") {
                         ble.rawToken = R1Constants.defaultRawToken
                         ble.useDirectTokenBytes = false
                     }
+                    .foregroundStyle(.secondary)
                 } header: {
                     Text("设备鉴权")
                 } footer: {
-                    Text("手机与电脑端使用相同 Token 时可直接互通连接，无需解绑。")
+                    Text("首次打开已自动生成本机专属随机 Token，避免与他人设备串连。换机或与电脑端互通时，点「复制」把同一串 Token 填到另一端即可。")
                 }
 
                 Section("语音转写") {
@@ -131,6 +151,15 @@ struct SettingsView: View {
                 Button("取消", role: .cancel) {}
             } message: {
                 Text("仅当设备被未知 Token 锁死时使用。发送后蓝牙会立即断开，且固件可能会清除卡内原有录音。")
+            }
+            .alert("生成新的专属随机凭证？", isPresented: $showRegenerateTokenAlert) {
+                Button("生成新凭证", role: .destructive) {
+                    ble.rawToken = R1Protocol.generateRandomToken()
+                    ble.useDirectTokenBytes = false
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("若录音卡已经绑定了当前 Token，更换新 Token 前请先导出重要录音并执行一次「强制解绑」，再使用新 Token 重新连接。")
             }
         }
     }

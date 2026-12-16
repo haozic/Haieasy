@@ -3,6 +3,7 @@ package com.haieasy.r1note.protocol
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
+import java.security.SecureRandom
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -276,6 +277,17 @@ object R1Protocol {
         val b = buildToken16Bytes(rawToken, useDirectTokenBytes)
         val len = b.indexOf(0.toByte()).let { if (it < 0) b.size else it }
         return String(b, 0, len, Charsets.UTF_8)
+    }
+
+    /** 使用密码学安全随机数生成本机专属随机 Token（格式：r1_<16位小写字母数字>） */
+    fun generateRandomToken(): String {
+        val alphabet = "0123456789abcdefghjkmnpqrstuvwxyz"
+        val rng = SecureRandom()
+        val sb = StringBuilder("r1_")
+        repeat(16) {
+            sb.append(alphabet[rng.nextInt(alphabet.length)])
+        }
+        return sb.toString()
     }
 
     fun deriveWifiCredentials(ssn: R1SSNInfo?, deviceName: String = "", bleName: String = ""): R1WifiCredentials {

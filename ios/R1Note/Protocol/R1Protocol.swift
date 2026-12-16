@@ -145,6 +145,16 @@ enum R1Protocol {
         return String(hex[start..<end])
     }
 
+    /// 使用系统密码学安全随机数生成本机专属随机 Token（格式：r1_<16位小写字母数字>）
+    static func generateRandomToken() -> String {
+        let alphabet = Array("0123456789abcdefghjkmnpqrstuvwxyz")
+        var rng = SystemRandomNumberGenerator()
+        let suffix = (0..<16).map { _ in
+            alphabet[Int(rng.next() % UInt64(alphabet.count))]
+        }
+        return "r1_" + String(suffix)
+    }
+
     /// 构造 16 字节鉴权 Token：
     /// - useDirectTokenBytes = false（默认，对应 V2 SDK）：MD5(rawToken)[8..<24]
     /// - useDirectTokenBytes = true：直接使用已有 16 字节字符串（不足右侧补 '0'）

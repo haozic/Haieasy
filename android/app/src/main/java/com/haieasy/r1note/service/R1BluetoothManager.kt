@@ -108,9 +108,18 @@ class R1BluetoothManager(
     private val prefs = context.getSharedPreferences("r1note_ble", Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    private fun loadOrInitializeRawToken(): String {
+        val saved = prefs.getString("raw_token", null)?.trim()
+        if (!saved.isNullOrEmpty()) return saved
+        val hasExistingDevice = !prefs.getString("saved_address", "").isNullOrEmpty()
+        val initial = if (hasExistingDevice) R1Constants.DEFAULT_RAW_TOKEN else R1Protocol.generateRandomToken()
+        prefs.edit().putString("raw_token", initial).apply()
+        return initial
+    }
+
     private val _state = MutableStateFlow(
         BleUiState(
-            rawToken = prefs.getString("raw_token", R1Constants.DEFAULT_RAW_TOKEN) ?: R1Constants.DEFAULT_RAW_TOKEN,
+            rawToken = loadOrInitializeRawToken(),
             useDirectTokenBytes = prefs.getBoolean("direct_token", false),
             scanAllDevices = prefs.getBoolean("scan_all", false),
             savedAddress = prefs.getString("saved_address", "") ?: "",
