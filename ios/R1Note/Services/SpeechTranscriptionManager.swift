@@ -648,9 +648,9 @@ final class SpeechTranscriptionManager: ObservableObject {
                         let res = try await Task.detached(priority: .userInitiated) {
                             try proc.analyzeAndTrimMP3(
                                 audioURL: audioURL,
-                                speechThreshold: 0.35,
+                                speechThreshold: 0.22,
                                 minSilenceToSkip: minSilence,
-                                padSeconds: 0.50
+                                padSeconds: 0.80
                             )
                         }.value
                         try Task.checkCancellation()

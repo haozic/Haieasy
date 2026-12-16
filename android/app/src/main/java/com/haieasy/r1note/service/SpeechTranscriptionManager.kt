@@ -524,9 +524,9 @@ class SpeechTranscriptionManager(context: Context) {
                 if (shouldRunVad) {
                     val res = vadProcessor.analyzeAndTrimMp3(
                         audioFile = audioFile,
-                        speechThreshold = 0.35f,
+                        speechThreshold = 0.22f,
                         minSilenceToSkip = minSilence,
-                        padSeconds = 0.50,
+                        padSeconds = 0.80,
                         isCancelled = { !isActive },
                     )
                     if (!isActive) throw CancellationException()

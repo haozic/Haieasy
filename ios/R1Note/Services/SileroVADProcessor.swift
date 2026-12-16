@@ -91,9 +91,9 @@ final class SileroVADProcessor {
     /// 分析音频人声区间并按需执行无损 MP3 帧裁剪
     func analyzeAndTrimMP3(
         audioURL: URL,
-        speechThreshold: Float = 0.35,
+        speechThreshold: Float = 0.22,
         minSilenceToSkip: Double = 3.0,
-        padSeconds: Double = 0.50,
+        padSeconds: Double = 0.80,
         onProgress: (@Sendable (Double) -> Void)? = nil
     ) throws -> VADTrimResult {
         let mlModel = try loadModel()
@@ -112,12 +112,26 @@ final class SileroVADProcessor {
             )
         }
 
-        // 2. 提取平滑后的有效语音区间（合并间隔 < minSilenceToSkip 的段落，前后留安全余量）
+        // 安全守卫：若解码扫描时长明显短于文件总时长（< 85%），绝不冒险裁剪，直接保留原文件
+        let scannedDuration = Double(probs.count) * (Double(Self.frameSamples) / Self.sampleRate)
+        if totalDuration > 5.0 && scannedDuration < totalDuration * 0.85 {
+            return VADTrimResult(
+                originalDuration: totalDuration,
+                speechDuration: totalDuration,
+                trimmedDuration: totalDuration,
+                isEmptySpeech: false,
+                didTrim: false,
+                trimmedMP3Data: nil,
+                segments: [KeepSegment(origStart: 0, origEnd: totalDuration, trimmedStart: 0, trimmedEnd: totalDuration)]
+            )
+        }
+
+        // 2. 提取平滑后的有效语音区间（合并间隔 < minSilenceToSkip 的段落，前后留足安全余量）
         let rawIntervals = extractSpeechIntervals(
             probs: probs,
             totalDuration: totalDuration,
             threshold: speechThreshold,
-            minSpeechSeconds: 0.22,
+            minSpeechSeconds: 0.16,
             minSilenceToSkip: minSilenceToSkip,
             padSeconds: padSeconds
         )
@@ -163,7 +177,11 @@ final class SileroVADProcessor {
             )
         }
 
-        let frames = MP3AudioChunker.indexFrames(rawData)
+        var frames = MP3AudioChunker.indexFrames(rawData)
+        // 若首帧是 LAME/Xing/Info VBR 元数据头帧，剔除以免拼接后时长信息失真
+        if let first = frames.first, isXingOrInfoHeaderFrame(rawData, offset: first.offset, size: first.size) {
+            frames.removeFirst()
+        }
         guard !frames.isEmpty else {
             return VADTrimResult(
                 originalDuration: totalDuration,
@@ -234,6 +252,97 @@ final class SileroVADProcessor {
         )
     }
 
+    private func isXingOrInfoHeaderFrame(_ data: Data, offset: Int, size: Int) -> Bool {
+        let end = min(data.count, offset + min(size, 64))
+        guard end - offset >= 8 else { return false }
+        let slice = data[offset..<end]
+        return slice.range(of: Data("Xing".utf8)) != nil || slice.range(of: Data("Info".utf8)) != nil
+    }
+
+    /// 将多声道 PCM 块安全混音为单声道（避免单侧无声或反相麦克风导致人声能量减半/抵消）
+    private func downmixToMono(_ buf: AVAudioPCMBuffer) -> [Float] {
+        let n = Int(buf.frameLength)
+        guard n > 0, let chData = buf.floatChannelData else { return [] }
+        let chCount = Int(buf.format.channelCount)
+        if chCount <= 1 {
+            return Array(UnsafeBufferPointer(start: chData[0], count: n))
+        }
+        let p0 = chData[0]
+        let p1 = chData[1]
+        var e0: Double = 0
+        var e1: Double = 0
+        for i in 0..<n {
+            let a = Double(p0[i])
+            let b = Double(p1[i])
+            e0 += a * a
+            e1 += b * b
+        }
+        if e0 > e1 * 9.0 {
+            return Array(UnsafeBufferPointer(start: p0, count: n))
+        }
+        if e1 > e0 * 9.0 {
+            return Array(UnsafeBufferPointer(start: p1, count: n))
+        }
+        var dot: Double = 0
+        for i in 0..<n {
+            dot += Double(p0[i]) * Double(p1[i])
+        }
+        if dot < -0.5 * sqrt(e0 * e1) {
+            return Array(UnsafeBufferPointer(start: p0, count: n))
+        }
+        var mono = [Float](repeating: 0, count: n)
+        for i in 0..<n {
+            mono[i] = 0.5 * (p0[i] + p1[i])
+        }
+        return mono
+    }
+
+    /// 低内存快速峰值探测：若整段录音整体音量偏小（如远场/口袋会议），计算统一平滑增益供 VAD 推理使用（不改原音频）
+    private func estimateGlobalVADGain(file: AVAudioFile, inFormat: AVAudioFormat, totalInFrames: AVAudioFramePosition) -> Float {
+        let probeCap: AVAudioFrameCount = AVAudioFrameCount(max(4096, min(Int(inFormat.sampleRate * 4.0), 65536)))
+        guard let probeBuf = AVAudioPCMBuffer(pcmFormat: inFormat, frameCapacity: probeCap) else { return 1.0 }
+        let savedPos = file.framePosition
+        defer { file.framePosition = savedPos }
+
+        var globalPeak: Float = 0
+        // 在全片均匀抽样最多 10 个位置（每次读 4 秒，总计耗时 < 50ms）
+        let spots = totalInFrames <= AVAudioFramePosition(probeCap * 10) ? 1 : 10
+        if spots == 1 {
+            file.framePosition = 0
+            while file.framePosition < totalInFrames {
+                let remain = AVAudioFrameCount(min(AVAudioFramePosition(probeCap), totalInFrames - file.framePosition))
+                if remain == 0 { break }
+                probeBuf.frameLength = 0
+                if (try? file.read(into: probeBuf, frameCount: remain)) == nil || probeBuf.frameLength == 0 { break }
+                let mono = downmixToMono(probeBuf)
+                for s in mono {
+                    let a = abs(s)
+                    if a > globalPeak { globalPeak = a }
+                }
+            }
+        } else {
+            let stride = max(AVAudioFramePosition(1), (totalInFrames - AVAudioFramePosition(probeCap)) / AVAudioFramePosition(spots - 1))
+            for k in 0..<spots {
+                file.framePosition = min(totalInFrames - 1, AVAudioFramePosition(k) * stride)
+                let remain = AVAudioFrameCount(min(AVAudioFramePosition(probeCap), totalInFrames - file.framePosition))
+                if remain == 0 { break }
+                probeBuf.frameLength = 0
+                if (try? file.read(into: probeBuf, frameCount: remain)) == nil || probeBuf.frameLength == 0 { continue }
+                let mono = downmixToMono(probeBuf)
+                for s in mono {
+                    let a = abs(s)
+                    if a > globalPeak { globalPeak = a }
+                }
+            }
+        }
+
+        // 仅当整段明显偏小声（0.008 < peak < 0.18）时平滑提亮（上限 6x = +15.5dB），避免把纯底噪放大成假人声
+        if globalPeak > 0.008 && globalPeak < 0.18 {
+            return min(6.0, 0.25 / globalPeak)
+        }
+        return 1.0
+    }
+
     private func scanSpeechProbabilities(
         audioURL: URL,
         mlModel: MLModel,
@@ -246,9 +355,12 @@ final class SileroVADProcessor {
         guard inSR > 0, totalInFrames > 0 else { return ([], 0) }
         let totalDuration = Double(totalInFrames) / inSR
 
-        let outFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Self.sampleRate, channels: 1, interleaved: false)!
-        let needsConvert = !(abs(inSR - Self.sampleRate) < 1.0 && inFormat.channelCount == 1)
-        let converter = needsConvert ? AVAudioConverter(from: inFormat, to: outFormat) : nil
+        let vadGain = estimateGlobalVADGain(file: file, inFormat: inFormat, totalInFrames: totalInFrames)
+        file.framePosition = 0
+
+        let needsResample = abs(inSR - Self.sampleRate) >= 1.0
+        let resampleStep = inSR / Self.sampleRate
+        var resamplePos: Double = 0.0
 
         let readChunkInFrames: AVAudioFrameCount = AVAudioFrameCount(max(4096, Int(inSR * 8.0))) // 每次流式读 8 秒，峰值内存极低
         guard let inBuf = AVAudioPCMBuffer(pcmFormat: inFormat, frameCapacity: readChunkInFrames) else {
@@ -310,29 +422,26 @@ final class SileroVADProcessor {
             try file.read(into: inBuf, frameCount: remain)
             if inBuf.frameLength == 0 { break }
 
-            if !needsConvert {
-                if let ch = inBuf.floatChannelData?[0] {
-                    pending.append(contentsOf: UnsafeBufferPointer(start: ch, count: Int(inBuf.frameLength)))
+            // 直接做双声道安全混音 + 连续状态线性重采样（彻底规避 AVAudioConverter 多块调用 EOF 截断问题）
+            var mono = downmixToMono(inBuf)
+            if vadGain > 1.01 {
+                for i in 0..<mono.count {
+                    mono[i] = max(-1.0, min(1.0, mono[i] * vadGain))
                 }
-            } else if let converter {
-                let ratio = Self.sampleRate / inSR
-                let outCap = AVAudioFrameCount(ceil(Double(inBuf.frameLength) * ratio)) + 128
-                if let outBuf = AVAudioPCMBuffer(pcmFormat: outFormat, frameCapacity: outCap) {
-                    var provided = false
-                    var err: NSError?
-                    converter.convert(to: outBuf, error: &err) { _, status in
-                        if provided {
-                            status.pointee = .endOfStream
-                            return nil
-                        }
-                        provided = true
-                        status.pointee = .haveData
-                        return inBuf
-                    }
-                    if let ch = outBuf.floatChannelData?[0], outBuf.frameLength > 0 {
-                        pending.append(contentsOf: UnsafeBufferPointer(start: ch, count: Int(outBuf.frameLength)))
-                    }
+            }
+
+            if !needsResample {
+                pending.append(contentsOf: mono)
+            } else if !mono.isEmpty {
+                let n = mono.count
+                while resamplePos < Double(n) {
+                    let idx0 = Int(resamplePos)
+                    let idx1 = min(idx0 + 1, n - 1)
+                    let frac = Float(resamplePos - Double(idx0))
+                    pending.append(mono[idx0] * (1.0 - frac) + mono[idx1] * frac)
+                    resamplePos += resampleStep
                 }
+                resamplePos -= Double(n)
             }
 
             try flushFullBlocks()
@@ -371,8 +480,8 @@ final class SileroVADProcessor {
         padSeconds: Double
     ) -> [(Double, Double)] {
         let frameDur = Double(Self.frameSamples) / Self.sampleRate // 0.032s
-        let negThreshold = max(0.15, threshold - 0.15)
-        let minSilenceFrames = max(1, Int((0.35 / frameDur).rounded()))
+        let negThreshold = max(0.10, threshold - 0.12)
+        let minSilenceFrames = max(1, Int((0.50 / frameDur).rounded()))
         let minSpeechFrames = max(1, Int((minSpeechSeconds / frameDur).rounded()))
 
         var rawSegs: [(Double, Double)] = []
