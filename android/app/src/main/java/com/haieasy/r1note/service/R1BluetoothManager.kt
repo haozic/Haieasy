@@ -32,6 +32,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.text.SimpleDateFormat
@@ -86,6 +88,7 @@ data class BleUiState(
     val remoteFiles: List<R1RemoteFile> = emptyList(),
     val isLoadingFiles: Boolean = false,
     val isDeviceRecording: Boolean = false,
+    val statusConfirmed: Boolean = false,
     val downloadingSessionId: Int? = null,
     val downloadReceived: Int = 0,
     val downloadTotal: Int = 0,
@@ -139,6 +142,8 @@ class R1BluetoothManager(
 
     private var cccdDeferred: CompletableDeferred<Boolean>? = null
     private var mtuDeferred: CompletableDeferred<Int>? = null
+    private var writeDeferred: CompletableDeferred<Int>? = null
+    private val sendMutex = Mutex()
 
     private val cmdBuffer = CopyOnWriteArrayList<Pair<Int, ByteArray>>()
     private data class Waiter(val targetCmd: Int?, val deferred: CompletableDeferred<Unit>)
@@ -321,6 +326,7 @@ class R1BluetoothManager(
                     _state.update { it.copy(phase = R1ConnectionPhase.DISCOVERING, hasActiveLink = true) }
                     log("底层 BLE 已连接，正在协商 MTU 并发现服务...")
                     scope.launch {
+                        runCatching { g.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH) }
                         mtuDeferred = CompletableDeferred()
                         g.requestMtu(512)
                         val mtu = withTimeoutOrNull(2000) { mtuDeferred?.await() } ?: 23
@@ -360,6 +366,14 @@ class R1BluetoothManager(
 
             override fun onDescriptorWrite(g: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
                 cccdDeferred?.complete(status == BluetoothGatt.GATT_SUCCESS)
+            }
+
+            override fun onCharacteristicWrite(
+                g: BluetoothGatt,
+                characteristic: BluetoothGattCharacteristic,
+                status: Int,
+            ) {
+                writeDeferred?.complete(status)
             }
 
             @Deprecated("Deprecated in API 33")
@@ -405,6 +419,8 @@ class R1BluetoothManager(
         activeDlCovered = null
         cccdDeferred?.complete(false)
         cccdDeferred = null
+        writeDeferred?.complete(-1)
+        writeDeferred = null
         waiters.forEach { it.deferred.complete(Unit) }
         waiters.clear()
         _state.update { s ->
@@ -418,6 +434,7 @@ class R1BluetoothManager(
                 remoteFiles = emptyList(),
                 isLoadingFiles = false,
                 isDeviceRecording = false,
+                statusConfirmed = false,
                 downloadingSessionId = null,
                 discoveredDevices = if (keepDiscovery) s.discoveredDevices else emptyList(),
             )
@@ -438,10 +455,10 @@ class R1BluetoothManager(
     }
 
     /** 硬件强制要求：2BB1 必须使用 WRITE_TYPE_NO_RESPONSE */
-    private fun writeNoResponse(data: ByteArray) {
-        val g = gatt ?: return
-        val wc = writeChar ?: return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+    private fun writeNoResponse(data: ByteArray): Int {
+        val g = gatt ?: return -1
+        val wc = writeChar ?: return -2
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             g.writeCharacteristic(wc, data, BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE)
         } else {
             @Suppress("DEPRECATION")
@@ -449,24 +466,46 @@ class R1BluetoothManager(
             @Suppress("DEPRECATION")
             wc.value = data
             @Suppress("DEPRECATION")
-            g.writeCharacteristic(wc)
+            if (g.writeCharacteristic(wc)) 0 else 201
         }
+    }
+
+    /** 带 BUSY(201) 自动退避重试与 onCharacteristicWrite 同步的安全写入，避免 Android GATT 并发写被静默丢弃 */
+    private suspend fun writeNoResponseReliable(data: ByteArray): Boolean {
+        var lastCode = -1
+        for (attempt in 1..4) {
+            val wd = CompletableDeferred<Int>()
+            writeDeferred = wd
+            val rc = writeNoResponse(data)
+            lastCode = rc
+            if (rc == 0) {
+                withTimeoutOrNull(250) { wd.await() }
+                writeDeferred = null
+                return true
+            }
+            writeDeferred = null
+            if (attempt < 4) delay(100L * attempt)
+        }
+        log("⚠️ BLE 写入特征 2BB1 失败 (code=$lastCode, hex=${R1Protocol.toHex(data, 12)})", R1LogEntry.Level.WARNING)
+        return false
     }
 
     private suspend fun sendAndCollect(
         packet: ByteArray,
         waitForCmd: Int?,
         timeoutMs: Long,
-    ): List<Pair<Int, ByteArray>> {
+    ): List<Pair<Int, ByteArray>> = sendMutex.withLock {
         cmdBuffer.clear()
         val deferred = CompletableDeferred<Unit>()
         val waiter = Waiter(waitForCmd, deferred)
         waiters.add(waiter)
-        writeNoResponse(packet)
-        withTimeoutOrNull(timeoutMs) { deferred.await() }
+        val ok = writeNoResponseReliable(packet)
+        if (ok) {
+            withTimeoutOrNull(timeoutMs) { deferred.await() }
+        }
         waiters.remove(waiter)
         delay(80)
-        return cmdBuffer.toList()
+        cmdBuffer.toList()
     }
 
     private suspend fun performHandshake(g: BluetoothGatt) {
@@ -523,12 +562,19 @@ class R1BluetoothManager(
         }
         log("<- 握手成功！(status=0, tz=${hs.timezone})", R1LogEntry.Level.SUCCESS)
 
-        syncTime()
+        // 给固件短暂喘息时间，先查 STATUS（不主动在录制中途改写硬件时钟 TIME）
+        delay(200)
         refreshDeviceStatus()
-        if (!_state.value.isDeviceRecording) {
+        if (_state.value.statusConfirmed && !_state.value.isDeviceRecording) {
+            syncTime()
             refreshFileList()
+        } else if (_state.value.isDeviceRecording) {
+            log("检测到录音卡正在录制中，跳过校时与列表拉取（停止录音后将自动刷新）")
         } else {
-            log("检测到录音卡正在录制中，停止录音后将自动刷新列表")
+            log("⚠️ 未收到设备状态回包，跳过列表拉取以免误判；请点右上角刷新重试", R1LogEntry.Level.WARNING)
+            _state.update {
+                it.copy(statusBanner = "握手成功但暂未收到设备状态回包（若正在长时间录音或刚重连，请点右上角刷新重试）")
+            }
         }
     }
 
@@ -538,27 +584,60 @@ class R1BluetoothManager(
         val frames = sendAndCollect(pkt, R1Constants.CMD_TIME, 2000)
         if (frames.any { it.first == R1Constants.CMD_TIME }) {
             log("<- TIME 校时已同步", R1LogEntry.Level.SUCCESS)
+        } else {
+            log("⚠️ TIME (cmd=4) 校时未收到回包", R1LogEntry.Level.WARNING)
         }
     }
 
     suspend fun refreshDeviceStatus() {
         if (!_state.value.isReady) return
-        val statusFrames = sendAndCollect(R1Protocol.buildStatusQuery(), R1Constants.CMD_STATUS, 2000)
-        statusFrames.firstOrNull { it.first == R1Constants.CMD_STATUS }?.second?.let { payload ->
-            R1Protocol.parseDeviceStatus(payload)?.let { st ->
-                _state.update { it.copy(isDeviceRecording = st.isRecording) }
-                log("<- STATUS state=0x${"%02x".format(st.stateCode)} recording=${st.isRecording}")
+        var gotStatus = false
+        for (attempt in 1..3) {
+            if (!_state.value.isReady) return
+            if (attempt == 2) {
+                // 第 2 次重试前轻发一次心跳包，唤醒可能处于低功耗/长时间录音休眠态的 BLE 任务
+                sendAndCollect(R1Protocol.buildHeartbeat(), R1Constants.CMD_HEARTBEAT, 800)
+            }
+            val statusFrames = sendAndCollect(R1Protocol.buildStatusQuery(), R1Constants.CMD_STATUS, 2200)
+            val payload = statusFrames.firstOrNull { it.first == R1Constants.CMD_STATUS }?.second
+            if (payload != null) {
+                val st = R1Protocol.parseDeviceStatus(payload)
+                if (st != null) {
+                    gotStatus = true
+                    _state.update {
+                        it.copy(
+                            isDeviceRecording = st.isRecording,
+                            statusConfirmed = true,
+                            statusBanner = if (it.statusBanner?.contains("暂未收到设备状态") == true) null else it.statusBanner,
+                        )
+                    }
+                    log("<- STATUS state=0x${"%02x".format(st.stateCode)} recording=${st.isRecording} hex=[${R1Protocol.toHex(payload)}]")
+                    break
+                }
+            }
+            if (attempt < 3) {
+                log("⚠️ STATUS (cmd=3) 第 $attempt 次未收到回包，正在重试...", R1LogEntry.Level.WARNING)
+                delay(250)
             }
         }
 
-        val battFrames = sendAndCollect(R1Protocol.buildBatteryQuery(), R1Constants.CMD_BATTERY, 2000)
-        battFrames.firstOrNull { it.first == R1Constants.CMD_BATTERY }?.second?.let { payload ->
-            R1Protocol.parseBattery(payload)?.let { batt ->
+        if (!gotStatus) {
+            _state.update { it.copy(statusConfirmed = false) }
+            log("⚠️ STATUS (cmd=3) 连续 3 次未收到回包（设备可能处于长时间录音或蓝牙繁忙）", R1LogEntry.Level.WARNING)
+        }
+
+        for (attempt in 1..2) {
+            if (!_state.value.isReady) return
+            val battFrames = sendAndCollect(R1Protocol.buildBatteryQuery(), R1Constants.CMD_BATTERY, 2000)
+            val batt = battFrames.firstOrNull { it.first == R1Constants.CMD_BATTERY }?.second?.let { R1Protocol.parseBattery(it) }
+            if (batt != null) {
                 _state.update { it.copy(batteryPercent = batt) }
+                break
             }
+            if (attempt < 2) delay(150)
         }
 
-        if (!_state.value.isDeviceRecording) {
+        if (_state.value.statusConfirmed && !_state.value.isDeviceRecording) {
             val spaceFrames = sendAndCollect(R1Protocol.buildSystemSpaceQuery(), R1Constants.CMD_SYSTEM_SPACE, 2500)
             spaceFrames.firstOrNull { it.first == R1Constants.CMD_SYSTEM_SPACE }?.second?.let { payload ->
                 R1Protocol.parseSystemSpace(payload)?.let { space ->
@@ -568,11 +647,16 @@ class R1BluetoothManager(
         }
 
         val cur = _state.value
+        val stateLabel = when {
+            cur.isDeviceRecording -> "录音中"
+            cur.statusConfirmed -> "空闲"
+            else -> "状态未知（未收到 STATUS 回包）"
+        }
         val battStr = cur.batteryPercent?.let { "$it%" } ?: "未知"
         val spaceStr = cur.storageSpace?.let {
             "${R1Formatters.formatBytes(it.usedBytes)} / ${R1Formatters.formatBytes(it.totalBytes)}"
         } ?: if (cur.isDeviceRecording) "录制中暂不可读" else "未知"
-        log("设备状态：${if (cur.isDeviceRecording) "录音中" else "空闲"}，电量 $battStr，存储 $spaceStr")
+        log("设备状态：$stateLabel，电量 $battStr，存储 $spaceStr")
     }
 
     suspend fun refreshFileList() {
@@ -613,8 +697,8 @@ class R1BluetoothManager(
             }
 
             if (!receivedAnyListPage) {
-                if (_state.value.isDeviceRecording && !receivedRawListFrame) {
-                    log("⚠️ 录音中 SESSION_LIST 未收到回包，保留当前缓存列表", R1LogEntry.Level.WARNING)
+                if ((_state.value.isDeviceRecording || !_state.value.statusConfirmed) && !receivedRawListFrame) {
+                    log("⚠️ SESSION_LIST 未收到回包（设备可能正在录音或通信繁忙），保留当前缓存列表", R1LogEntry.Level.WARNING)
                     return
                 }
                 _state.update { it.copy(remoteFiles = emptyList()) }
@@ -741,7 +825,7 @@ class R1BluetoothManager(
             return
         }
         log("⚠️ 发送强制解绑 UNBIND (01 05 00 01)...", R1LogEntry.Level.WARNING)
-        writeNoResponse(R1Protocol.buildUnbind())
+        writeNoResponseReliable(R1Protocol.buildUnbind())
         _state.update { it.copy(statusBanner = "已发送 UNBIND，设备将自动断开，请 2 秒后重新连接") }
         delay(1500)
         disconnect()
@@ -791,7 +875,7 @@ class R1BluetoothManager(
                 while (attempt < 2 && !isCovered(pos, end) && !downloadCancelled) {
                     attempt++
                     activeDlLastPacketMs = System.currentTimeMillis()
-                    writeNoResponse(R1Protocol.buildFileHeader(file.sessionId, pos, end))
+                    writeNoResponseReliable(R1Protocol.buildFileHeader(file.sessionId, pos, end))
                     val deadline = System.currentTimeMillis() + 10_000L
                     while (!downloadCancelled && System.currentTimeMillis() < deadline) {
                         delay(60)
@@ -808,7 +892,7 @@ class R1BluetoothManager(
             }
 
             if (downloadCancelled) {
-                writeNoResponse(R1Protocol.buildStopTransfer())
+                writeNoResponseReliable(R1Protocol.buildStopTransfer())
                 log("BLE 下载已取消", R1LogEntry.Level.WARNING)
                 return null
             }
@@ -875,11 +959,11 @@ class R1BluetoothManager(
                     }
                 }
                 R1Constants.CMD_RECORDING_START_FROM_DEVICE -> {
-                    _state.update { it.copy(isDeviceRecording = true) }
+                    _state.update { it.copy(isDeviceRecording = true, statusConfirmed = true) }
                     log("<- 设备推送开始录音 (cmd=24)")
                 }
                 R1Constants.CMD_RECORDING_END, R1Constants.CMD_FILE_DELETE_OR_STOP_REC -> {
-                    _state.update { it.copy(isDeviceRecording = false) }
+                    _state.update { it.copy(isDeviceRecording = false, statusConfirmed = true) }
                     log("<- 设备推送停止录音 (cmd=$cmdId)", R1LogEntry.Level.SUCCESS)
                     if (waiters.isEmpty()) {
                         scope.launch {
@@ -888,6 +972,19 @@ class R1BluetoothManager(
                             refreshFileList()
                         }
                     }
+                }
+                R1Constants.CMD_HANDSHAKE,
+                R1Constants.CMD_SSN,
+                R1Constants.CMD_STATUS,
+                R1Constants.CMD_TIME,
+                R1Constants.CMD_SYSTEM_SPACE,
+                R1Constants.CMD_SESSION_LIST,
+                R1Constants.CMD_RECEIVE_FILE_DELETE,
+                R1Constants.CMD_WIFI_OPEN,
+                R1Constants.CMD_ENABLE_USB,
+                R1Constants.CMD_HEARTBEAT -> Unit
+                else -> {
+                    log("<- 收到设备指令 cmd=$cmdId len=${payload.size} hex=[${R1Protocol.toHex(payload, 16)}]")
                 }
             }
 

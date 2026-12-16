@@ -139,7 +139,9 @@ fun DeviceScreen(
                                     wifi.refreshFileList()
                                 } else {
                                     ble.refreshDeviceStatus()
-                                    if (!ble.state.value.isDeviceRecording) ble.refreshFileList()
+                                    if (ble.state.value.statusConfirmed && !ble.state.value.isDeviceRecording) {
+                                        ble.refreshFileList()
+                                    }
                                 }
                             }
                         },
@@ -509,15 +511,36 @@ fun DeviceScreen(
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Text(
-                                    if (bleState.isDeviceRecording) "录音卡正在录制中" else "录音卡内暂无录音",
+                                    when {
+                                        bleState.isDeviceRecording -> "录音卡正在录制中"
+                                        bleState.isReady && !bleState.statusConfirmed && !wifiState.isAuthenticated -> "暂未获取到设备状态"
+                                        else -> "录音卡内暂无录音"
+                                    },
                                     fontWeight = FontWeight.Medium,
                                 )
                                 Text(
-                                    if (bleState.isDeviceRecording) "录制期间设备暂不返回列表，停止录音后将自动刷新"
-                                    else "按卡上实体键或点击上方「开始录音」即可录制",
+                                    when {
+                                        bleState.isDeviceRecording -> "录制期间设备暂不返回列表，停止录音后将自动刷新"
+                                        bleState.isReady && !bleState.statusConfirmed && !wifiState.isAuthenticated -> "握手后设备未返回状态（若正在长时间录音或刚重连，请点击下方重试）"
+                                        else -> "按卡上实体键或点击上方「开始录音」即可录制"
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
+                                if (bleState.isReady && !bleState.statusConfirmed && !wifiState.isAuthenticated) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            scope.launch {
+                                                ble.refreshDeviceStatus()
+                                                if (ble.state.value.statusConfirmed && !ble.state.value.isDeviceRecording) {
+                                                    ble.refreshFileList()
+                                                }
+                                            }
+                                        },
+                                    ) {
+                                        Text("重新读取设备状态")
+                                    }
+                                }
                             }
                         }
                     }

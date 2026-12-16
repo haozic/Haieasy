@@ -721,14 +721,28 @@ struct DeviceView: View {
                 .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             } else if files.isEmpty {
                 VStack(spacing: 8) {
-                    Image(systemName: ble.isDeviceRecording ? "record.circle" : "waveform")
+                    Image(systemName: ble.isDeviceRecording ? "record.circle" : (ble.isReady && !ble.statusConfirmed && !wifi.isAuthenticated ? "exclamationmark.triangle" : "waveform"))
                         .font(.title2)
-                        .foregroundStyle(ble.isDeviceRecording ? .red : .secondary)
-                    Text(ble.isDeviceRecording ? "录音卡正在录制中" : "录音卡内暂无录音")
+                        .foregroundStyle(ble.isDeviceRecording ? .red : (ble.isReady && !ble.statusConfirmed && !wifi.isAuthenticated ? .orange : .secondary))
+                    Text(ble.isDeviceRecording ? "录音卡正在录制中" : (ble.isReady && !ble.statusConfirmed && !wifi.isAuthenticated ? "暂未获取到设备状态" : "录音卡内暂无录音"))
                         .font(.subheadline.weight(.medium))
-                    Text(ble.isDeviceRecording ? "录制期间设备暂不返回文件列表，结束录音后将自动刷新" : "按卡上实体键或点击上方「开始录音」即可录制")
+                    Text(ble.isDeviceRecording ? "录制期间设备暂不返回文件列表，结束录音后将自动刷新" : (ble.isReady && !ble.statusConfirmed && !wifi.isAuthenticated ? "握手后设备未返回状态（若正在长时间录音或刚重连，请点下方重试）" : "按卡上实体键或点击上方「开始录音」即可录制"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                    if ble.isReady && !ble.statusConfirmed && !wifi.isAuthenticated {
+                        Button("重新读取设备状态") {
+                            Task {
+                                await ble.refreshDeviceStatus()
+                                if ble.statusConfirmed && !ble.isDeviceRecording {
+                                    await ble.refreshFileList()
+                                }
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .padding(.top, 4)
+                    }
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 32)

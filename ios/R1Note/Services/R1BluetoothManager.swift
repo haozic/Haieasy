@@ -92,6 +92,7 @@ final class R1BluetoothManager: NSObject, ObservableObject {
     @Published var usbStatus: R1USBStatus?
     @Published var wifiCredentials: R1WifiCredentials?
     @Published var isDeviceRecording: Bool = false
+    @Published var statusConfirmed: Bool = false
 
     @Published var remoteFiles: [R1RemoteFile] = []
     @Published var isLoadingFiles: Bool = false
@@ -299,13 +300,17 @@ final class R1BluetoothManager: NSObject, ObservableObject {
             connectionState = .ready
             log("<- 握手成功！(status=0, tz=\(hs.timezone))", level: .success)
 
-            // 4. 自动同步时间、读取设备状态（含是否正在录音）/电量/空间/文件列表
-            await syncTime()
+            // 4. 给固件短暂喘息后先查 STATUS（不主动在录制中途改写硬件时钟 TIME）
+            try? await Task.sleep(nanoseconds: 200_000_000)
             await refreshDeviceStatus()
-            if !isDeviceRecording {
+            if statusConfirmed && !isDeviceRecording {
+                await syncTime()
                 await refreshFileList()
+            } else if isDeviceRecording {
+                log("检测到录音卡正在录制中，跳过校时与列表拉取（停止录音后将自动刷新）", level: .info)
             } else {
-                log("检测到录音卡正在录制中，暂停拉取文件列表（停止录音后将自动刷新）", level: .info)
+                log("⚠️ 未收到设备状态回包，跳过列表拉取以免误判；请点右上角刷新重试", level: .warning)
+                statusBanner = "握手成功但暂未收到设备状态回包（若正在长时间录音或刚重连，请点右上角刷新重试）"
             }
         } catch {
             log("握手失败：\(error.localizedDescription)", level: .error)
@@ -332,32 +337,68 @@ final class R1BluetoothManager: NSObject, ObservableObject {
 
     func refreshDeviceStatus() async {
         guard isReady else { return }
-        if let statusFrames = try? await sendAndCollect(R1Protocol.buildStatusQuery(), waitForCmd: R1Constants.CommandID.status.rawValue, timeout: 2.0),
-           let payload = statusFrames.first(where: { $0.0 == R1Constants.CommandID.status.rawValue })?.1,
-           let devStatus = R1Protocol.parseDeviceStatus(payload) {
-            isDeviceRecording = devStatus.isRecording
-            let hex = payload.map { String(format: "%02x", $0) }.joined(separator: " ")
-            log("<- STATUS (cmd=3) state=0x\(String(format: "%02x", devStatus.stateCode)) recording=\(devStatus.isRecording) hex=[\(hex)]")
+        var gotStatus = false
+        for attempt in 1...3 {
+            guard isReady else { return }
+            if attempt == 2 {
+                _ = try? await sendAndCollect(R1Protocol.buildHeartbeat(), waitForCmd: R1Constants.CommandID.heartbeat.rawValue, timeout: 0.8)
+            }
+            if let statusFrames = try? await sendAndCollect(R1Protocol.buildStatusQuery(), waitForCmd: R1Constants.CommandID.status.rawValue, timeout: 2.2),
+               let payload = statusFrames.first(where: { $0.0 == R1Constants.CommandID.status.rawValue })?.1,
+               let devStatus = R1Protocol.parseDeviceStatus(payload) {
+                gotStatus = true
+                isDeviceRecording = devStatus.isRecording
+                statusConfirmed = true
+                if statusBanner?.contains("暂未收到设备状态") == true {
+                    statusBanner = nil
+                }
+                let hex = payload.map { String(format: "%02x", $0) }.joined(separator: " ")
+                log("<- STATUS (cmd=3) state=0x\(String(format: "%02x", devStatus.stateCode)) recording=\(devStatus.isRecording) hex=[\(hex)]")
+                break
+            }
+            if attempt < 3 {
+                log("⚠️ STATUS (cmd=3) 第 \(attempt) 次未收到回包，正在重试...", level: .warning)
+                try? await Task.sleep(nanoseconds: 250_000_000)
+            }
+        }
+        if !gotStatus {
+            statusConfirmed = false
+            log("⚠️ STATUS (cmd=3) 连续 3 次未收到回包（设备可能处于长时间录音或蓝牙繁忙）", level: .warning)
         }
 
-        if let battFrames = try? await sendAndCollect(R1Protocol.buildBatteryQuery(), waitForCmd: R1Constants.CommandID.battery.rawValue, timeout: 2.0),
-           let payload = battFrames.first(where: { $0.0 == R1Constants.CommandID.battery.rawValue })?.1,
-           let batt = R1Protocol.parseBattery(payload) {
-            batteryPercent = batt
+        for attempt in 1...2 {
+            guard isReady else { return }
+            if let battFrames = try? await sendAndCollect(R1Protocol.buildBatteryQuery(), waitForCmd: R1Constants.CommandID.battery.rawValue, timeout: 2.0),
+               let payload = battFrames.first(where: { $0.0 == R1Constants.CommandID.battery.rawValue })?.1,
+               let batt = R1Protocol.parseBattery(payload) {
+                batteryPercent = batt
+                break
+            }
+            if attempt < 2 {
+                try? await Task.sleep(nanoseconds: 150_000_000)
+            }
         }
 
-        if !isDeviceRecording,
+        if statusConfirmed && !isDeviceRecording,
            let spaceFrames = try? await sendAndCollect(R1Protocol.buildSystemSpaceQuery(), waitForCmd: R1Constants.CommandID.systemSpace.rawValue, timeout: 2.5),
            let payload = spaceFrames.first(where: { $0.0 == R1Constants.CommandID.systemSpace.rawValue })?.1,
            let space = R1Protocol.parseSystemSpace(payload) {
             storageSpace = space
         }
 
+        let stateLabel: String
+        if isDeviceRecording {
+            stateLabel = "录音中"
+        } else if statusConfirmed {
+            stateLabel = "空闲"
+        } else {
+            stateLabel = "状态未知（未收到 STATUS 回包）"
+        }
         let battStr = batteryPercent.map { "\($0)%" } ?? "未知"
         let spaceStr = storageSpace.map {
             "\(R1Formatters.formatBytes($0.usedBytes)) / \(R1Formatters.formatBytes($0.totalBytes))"
         } ?? (isDeviceRecording ? "录制中暂不可读" : "未知")
-        log("设备状态：\(isDeviceRecording ? "录音中" : "空闲")，电量 \(battStr)，存储 \(spaceStr)")
+        log("设备状态：\(stateLabel)，电量 \(battStr)，存储 \(spaceStr)")
     }
 
     func refreshFileList() async {
@@ -420,8 +461,8 @@ final class R1BluetoothManager: NSObject, ObservableObject {
         }
 
         if !receivedAnyListPage {
-            if isDeviceRecording && !receivedRawListFrame {
-                log("⚠️ 录音中 SESSION_LIST 未收到回包，保留当前缓存列表", level: .warning)
+            if (isDeviceRecording || !statusConfirmed) && !receivedRawListFrame {
+                log("⚠️ SESSION_LIST 未收到回包（设备可能正在录音或通信繁忙），保留当前缓存列表", level: .warning)
                 return
             }
             // 空闲态无文件时，实机固件对 SESSION_LIST 可能返回空包或不回包，应正确清空列表
@@ -717,6 +758,7 @@ final class R1BluetoothManager: NSObject, ObservableObject {
         wifiCredentials = nil
         remoteFiles = []
         isDeviceRecording = false
+        statusConfirmed = false
         maxWriteLength = 0
         downloadingSessionId = nil
         activeDownload = nil
@@ -817,10 +859,12 @@ final class R1BluetoothManager: NSObject, ObservableObject {
                 batteryPercent = batt
             } else if cmdId == R1Constants.CommandID.recordingStartFromDevice.rawValue {
                 isDeviceRecording = true
+                statusConfirmed = true
                 log("<- 设备推送开始录音 (cmd=24) hex=[\(payloadHex)]", level: .info)
             } else if cmdId == R1Constants.CommandID.recordingEnd.rawValue
                         || cmdId == R1Constants.CommandID.sendFileDeleteOrStopRec.rawValue {
                 isDeviceRecording = false
+                statusConfirmed = true
                 log("<- 设备推送停止录音 (cmd=\(cmdId)) hex=[\(payloadHex)]", level: .success)
                 if pendingCommandWaiters.isEmpty {
                     Task { [weak self] in

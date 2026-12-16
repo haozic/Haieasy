@@ -328,6 +328,7 @@ object R1Protocol {
     fun buildStatusQuery(): ByteArray = byteArrayOf(0x01, 0x03, 0x00)
     fun buildBatteryQuery(): ByteArray = byteArrayOf(0x01, 0x09, 0x00)
     fun buildSystemSpaceQuery(): ByteArray = byteArrayOf(0x01, 0x06, 0x00)
+    fun buildHeartbeat(): ByteArray = byteArrayOf(0x01, 0x6E, 0x00)
     fun buildWifiOpen(): ByteArray = byteArrayOf(0x01, 0x0A, 0x00)
     fun buildUnbind(): ByteArray = byteArrayOf(0x01, 0x05, 0x00, 0x01)
     fun buildEnableUSB(enable: Boolean): ByteArray = byteArrayOf(0x01, 0x0C, 0x00, if (enable) 0x01 else 0x00)

@@ -231,6 +231,10 @@ enum R1Protocol {
         commandHeader(.systemSpace)
     }
 
+    static func buildHeartbeat() -> Data {
+        commandHeader(.heartbeat)
+    }
+
     static func buildTimeSync(date: Date = Date(), timeZone: TimeZone = .current) -> Data {
         var data = commandHeader(.time)
         let unixSeconds = UInt32(max(0, Int64(date.timeIntervalSince1970)))
