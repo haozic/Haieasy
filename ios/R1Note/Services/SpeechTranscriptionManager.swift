@@ -207,11 +207,46 @@ enum MP3AudioChunker {
         let durationSeconds: Double
     }
 
+    struct IndexedFrame {
+        let offset: Int
+        let size: Int
+        let startTime: Double
+        let duration: Double
+        var endTime: Double { startTime + duration }
+    }
+
     private static let mpeg1L3Bitrates: [Int] = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0]
     private static let mpeg2L3Bitrates: [Int] = [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0]
     private static let mpeg1SampleRates: [Int] = [44100, 48000, 32000, 0]
     private static let mpeg2SampleRates: [Int] = [22050, 24000, 16000, 0]
     private static let mpeg25SampleRates: [Int] = [11025, 12000, 8000, 0]
+
+    /// 扫描 MP3 全部帧位置与起止时间，供 VAD 静音无损裁剪使用
+    static func indexFrames(_ data: Data) -> [IndexedFrame] {
+        let totalCount = data.count
+        guard totalCount > 4 else { return [] }
+        var offset = 0
+        if totalCount >= 10, data[0] == 0x49, data[1] == 0x44, data[2] == 0x33 {
+            let tagSize = (Int(data[6] & 0x7F) << 21)
+                | (Int(data[7] & 0x7F) << 14)
+                | (Int(data[8] & 0x7F) << 7)
+                | Int(data[9] & 0x7F)
+            if 10 + tagSize < totalCount { offset = 10 + tagSize }
+        }
+        var frames: [IndexedFrame] = []
+        frames.reserveCapacity(max(64, totalCount / 288))
+        var timeCursor: Double = 0
+        while offset + 4 <= totalCount {
+            if let f = parseFrameHeader(data, at: offset), offset + f.size <= totalCount {
+                frames.append(IndexedFrame(offset: offset, size: f.size, startTime: timeCursor, duration: f.duration))
+                offset += f.size
+                timeCursor += f.duration
+            } else {
+                offset += 1
+            }
+        }
+        return frames
+    }
 
     static func splitMP3(_ data: Data, maxDurationSeconds: Double, maxBytes: Int) -> [Chunk] {
         let totalCount = data.count
@@ -314,6 +349,18 @@ final class SpeechTranscriptionManager: ObservableObject {
     @Published var liveText: String = ""
     @Published var errorMessage: String?
     @Published var lastEngineLabel: String = ""
+    @Published var lastVADNotice: String?
+    @Published var vadBlockedEmptyURL: URL?
+
+    @Published var vadTrimEnabled: Bool {
+        didSet { UserDefaults.standard.set(vadTrimEnabled, forKey: Self.vadEnabledKey) }
+    }
+    @Published var vadMinSilenceSeconds: Double {
+        didSet { UserDefaults.standard.set(vadMinSilenceSeconds, forKey: Self.vadMinSilenceKey) }
+    }
+
+    let vadProcessor = SileroVADProcessor()
+    var isVADModelReady: Bool { vadProcessor.isAvailable }
 
     @Published var selectedLanguage: TranscriptLanguage {
         didSet {
@@ -342,8 +389,18 @@ final class SpeechTranscriptionManager: ObservableObject {
     private static let langStorageKey = "r1_transcript_lang"
     private static let engineStorageKey = "r1_transcript_engine_id"
     private static let profilesStorageKey = "r1_transcript_cloud_profiles_v1"
+    private static let vadEnabledKey = "r1_vad_trim_enabled"
+    private static let vadMinSilenceKey = "r1_vad_min_silence_sec"
 
     init() {
+        if UserDefaults.standard.object(forKey: Self.vadEnabledKey) == nil {
+            self.vadTrimEnabled = true
+        } else {
+            self.vadTrimEnabled = UserDefaults.standard.bool(forKey: Self.vadEnabledKey)
+        }
+        let savedSil = UserDefaults.standard.double(forKey: Self.vadMinSilenceKey)
+        self.vadMinSilenceSeconds = savedSil >= 1.5 ? savedSil : 3.0
+
         let savedLang = UserDefaults.standard.string(forKey: Self.langStorageKey) ?? TranscriptLanguage.zhCN.rawValue
         self.selectedLanguage = TranscriptLanguage(rawValue: savedLang) ?? .zhCN
 
@@ -467,17 +524,21 @@ final class SpeechTranscriptionManager: ObservableObject {
         statusText = ""
     }
 
-    func transcribe(audioURL rawURL: URL) {
+    func transcribe(audioURL rawURL: URL, bypassVAD: Bool = false) {
         let audioURL = AudioPlayerManager.normalizedURL(rawURL)
         cancel()
 
         activeRecordingURL = audioURL
         isTranscribing = true
         errorMessage = nil
+        lastVADNotice = nil
+        vadBlockedEmptyURL = nil
         liveText = ""
 
         let language = selectedLanguage
         let chosenCloud = selectedCloudProfile
+        let shouldRunVAD = !bypassVAD && chosenCloud != nil && vadTrimEnabled && vadProcessor.isAvailable
+        let minSilence = vadMinSilenceSeconds
 
         if let profile = chosenCloud {
             guard profile.isConfigured else {
@@ -485,7 +546,7 @@ final class SpeechTranscriptionManager: ObservableObject {
                 errorMessage = "「\(profile.displayName)」尚未配置端点 URL，请先前往配置并保存。"
                 return
             }
-            statusText = "正在准备音频并连接「\(profile.displayName)」..."
+            statusText = shouldRunVAD ? "正在本地 Silero VAD 检测有效人声..." : "正在准备音频并连接「\(profile.displayName)」..."
             lastEngineLabel = profile.displayName
         } else {
             statusText = "正在准备苹果端侧语音模型..."
@@ -497,7 +558,39 @@ final class SpeechTranscriptionManager: ObservableObject {
             do {
                 let text: String
                 if let profile = chosenCloud {
-                    text = try await self.transcribeWithCloudChunked(audioURL: audioURL, profile: profile, language: language)
+                    var vadResult: SileroVADProcessor.VADTrimResult? = nil
+                    if shouldRunVAD {
+                        let proc = self.vadProcessor
+                        let res = try await Task.detached(priority: .userInitiated) {
+                            try proc.analyzeAndTrimMP3(
+                                audioURL: audioURL,
+                                speechThreshold: 0.35,
+                                minSilenceToSkip: minSilence,
+                                padSeconds: 0.50
+                            )
+                        }.value
+                        try Task.checkCancellation()
+                        if res.isEmptySpeech {
+                            self.vadBlockedEmptyURL = audioURL
+                            self.errorMessage = "Silero VAD 未检测到有效人声（有效语音不足 0.8 秒），已自动拦截上传以节省云端费用。"
+                            self.isTranscribing = false
+                            self.statusText = ""
+                            self.currentTask = nil
+                            return
+                        }
+                        if res.didTrim {
+                            self.lastVADNotice = "Silero VAD 已裁剪 \(AudioPlayerManager.formatDuration(res.savedSeconds)) 无效静音（省 \(res.savedPercent)% 费用）"
+                        } else {
+                            self.lastVADNotice = "Silero VAD 检测全段均为有效语音，直接上传"
+                        }
+                        vadResult = res
+                    }
+                    text = try await self.transcribeWithCloudChunked(
+                        audioURL: audioURL,
+                        profile: profile,
+                        language: language,
+                        vadResult: vadResult
+                    )
                 } else {
                     text = try await self.runLocalTranscription(audioURL: audioURL, language: language)
                 }
@@ -520,25 +613,27 @@ final class SpeechTranscriptionManager: ObservableObject {
         }
     }
 
-    // MARK: - 远程云转写（支持自动无损 MP3 分片 + 阿里云百炼 Qwen3-ASR & OpenAI 兼容接口）
+    // MARK: - 远程云转写（支持 Silero VAD 静音裁剪 + 自动无损 MP3 分片）
 
     private func transcribeWithCloudChunked(
         audioURL: URL,
         profile: CloudTranscriptionProfile,
-        language: TranscriptLanguage
+        language: TranscriptLanguage,
+        vadResult: SileroVADProcessor.VADTrimResult? = nil
     ) async throws -> String {
         let provider = profile.effectiveProviderType
 
-        // 阿里云百炼会议转写（paraformer-v2 / fun-asr）：整文件直传临时 OSS，原生支持多说话人分离 + 逐句毫秒时间戳
+        // 阿里云百炼会议转写（paraformer-v2 / fun-asr）：整文件（或 VAD 裁剪后）直传临时 OSS，结果自动还原原音频时间戳
         if provider == .dashscopeParaformer {
             return try await transcribeWithDashScopeParaformer(
                 audioURL: audioURL,
                 profile: profile,
-                language: language
+                language: language,
+                vadResult: vadResult
             )
         }
 
-        let rawAudio = try Data(contentsOf: audioURL)
+        let rawAudio = try vadResult?.trimmedMP3Data ?? Data(contentsOf: audioURL)
         let ext = audioURL.pathExtension.lowercased()
         let baseName = audioURL.deletingPathExtension().lastPathComponent
 
@@ -634,7 +729,8 @@ final class SpeechTranscriptionManager: ObservableObject {
     private func transcribeWithDashScopeParaformer(
         audioURL: URL,
         profile: CloudTranscriptionProfile,
-        language: TranscriptLanguage
+        language: TranscriptLanguage,
+        vadResult: SileroVADProcessor.VADTrimResult? = nil
     ) async throws -> String {
         let key = profile.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else {
@@ -676,12 +772,13 @@ final class SpeechTranscriptionManager: ObservableObject {
             throw NSError(domain: "R1CloudSpeech", code: 500, userInfo: [NSLocalizedDescriptionKey: "解析百炼上传凭证失败"])
         }
 
-        // Step 2: 直传 MP3 到百炼临时 OSS
-        let audioData = try Data(contentsOf: audioURL)
+        // Step 2: 直传 MP3（或 VAD 无损裁剪版）到百炼临时 OSS
+        let audioData = try vadResult?.trimmedMP3Data ?? Data(contentsOf: audioURL)
         let ext = audioURL.pathExtension.isEmpty ? "mp3" : audioURL.pathExtension.lowercased()
         let remoteFileName = "r1_\(UUID().uuidString.prefix(8)).\(ext)"
         let ossKey = "\(uploadDir)/\(remoteFileName)"
-        statusText = "正在上传音频 (\(R1Formatters.formatBytes(Int64(audioData.count))))..."
+        let vadTag = (vadResult?.didTrim == true) ? "（VAD 精简版）" : ""
+        statusText = "正在上传音频\(vadTag) (\(R1Formatters.formatBytes(Int64(audioData.count))))..."
 
         let boundary = "Boundary-\(UUID().uuidString)"
         var formBody = Data()
@@ -791,7 +888,7 @@ final class SpeechTranscriptionManager: ObservableObject {
                 let (resultData, _) = try await URLSession.shared.data(from: transURL)
                 var resolvedNames: [Int: String] = [:]
                 if let vp = voiceprints, vp.isAutoMatchEnabled, !vp.profiles.isEmpty {
-                    let rawSegments = extractParaformerSpeakerSegments(from: resultData)
+                    let rawSegments = extractParaformerSpeakerSegments(from: resultData, vadResult: vadResult)
                     if !rawSegments.isEmpty {
                         statusText = "正在本地比对常用说话人声纹..."
                         let matched = await vp.identifySpeakers(audioURL: audioURL, speakerSegments: rawSegments)
@@ -802,7 +899,7 @@ final class SpeechTranscriptionManager: ObservableObject {
                         }
                     }
                 }
-                return formatParaformerResult(from: resultData, speakerNameMap: resolvedNames)
+                return formatParaformerResult(from: resultData, speakerNameMap: resolvedNames, vadResult: vadResult)
             } else if taskStatus == "FAILED" || taskStatus == "CANCELED" {
                 let errMsg = (pollOut["message"] as? String)
                     ?? ((pollOut["results"] as? [[String: Any]])?.first?["message"] as? String)
@@ -813,8 +910,11 @@ final class SpeechTranscriptionManager: ObservableObject {
         throw NSError(domain: "R1CloudSpeech", code: 504, userInfo: [NSLocalizedDescriptionKey: "等待云端转写超时"])
     }
 
-    /// 从 Paraformer 原始 JSON 中提取精确的毫秒级说话人时间区间，供端侧声纹自动匹配
-    private func extractParaformerSpeakerSegments(from data: Data) -> [String: [AudioSegmentDecoder.TimeRange]] {
+    /// 从 Paraformer 原始 JSON 中提取精确的毫秒级说话人时间区间（自动逆向映射回原音频真实时间），供端侧声纹匹配
+    private func extractParaformerSpeakerSegments(
+        from data: Data,
+        vadResult: SileroVADProcessor.VADTrimResult? = nil
+    ) -> [String: [AudioSegmentDecoder.TimeRange]] {
         guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let transcripts = root["transcripts"] as? [[String: Any]] else {
             return [:]
@@ -827,16 +927,23 @@ final class SpeechTranscriptionManager: ObservableObject {
                       let beginMs = (s["begin_time"] as? NSNumber)?.doubleValue,
                       let endMs = (s["end_time"] as? NSNumber)?.doubleValue,
                       endMs > beginMs + 500 else { continue }
+                let origBegin = vadResult?.mapToOriginalSeconds(beginMs / 1000.0) ?? (beginMs / 1000.0)
+                let origEnd = vadResult?.mapToOriginalSeconds(endMs / 1000.0) ?? (endMs / 1000.0)
+                guard origEnd > origBegin + 0.4 else { continue }
                 let key = "\(spkNum.intValue)"
                 map[key, default: []].append(
-                    AudioSegmentDecoder.TimeRange(startSeconds: beginMs / 1000.0, endSeconds: endMs / 1000.0)
+                    AudioSegmentDecoder.TimeRange(startSeconds: origBegin, endSeconds: origEnd)
                 )
             }
         }
         return map
     }
 
-    private func formatParaformerResult(from data: Data, speakerNameMap: [Int: String] = [:]) -> String {
+    private func formatParaformerResult(
+        from data: Data,
+        speakerNameMap: [Int: String] = [:],
+        vadResult: SileroVADProcessor.VADTrimResult? = nil
+    ) -> String {
         guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let transcripts = root["transcripts"] as? [[String: Any]] else {
             return String(data: data, encoding: .utf8) ?? ""
@@ -848,8 +955,9 @@ final class SpeechTranscriptionManager: ObservableObject {
                 for s in sentences {
                     let rawText = (s["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                     guard !rawText.isEmpty else { continue }
-                    let beginMs = (s["begin_time"] as? NSNumber)?.doubleValue ?? 0
-                    let ts = Self.formatTimestamp(seconds: beginMs / 1000.0)
+                    let beginSec = (s["begin_time"] as? NSNumber)?.doubleValue ?? 0
+                    let origSec = vadResult?.mapToOriginalSeconds(beginSec / 1000.0) ?? (beginSec / 1000.0)
+                    let ts = Self.formatTimestamp(seconds: origSec)
                     if let spkNum = s["speaker_id"] as? NSNumber {
                         let spkID = spkNum.intValue
                         let displaySpeaker = speakerNameMap[spkID] ?? "说话人 \(spkID + 1)"

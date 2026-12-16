@@ -789,16 +789,46 @@ private struct TranscriptSheetView: View {
                 }
 
                 if let err = speech.errorMessage, speech.activeRecordingURL?.path == normalizedURL.path {
-                    HStack(spacing: 8) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.orange)
-                        Text(err)
-                            .font(.footnote)
-                            .foregroundStyle(.primary)
-                        Spacer()
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.orange)
+                            Text(err)
+                                .font(.footnote)
+                                .foregroundStyle(.primary)
+                            Spacer()
+                        }
+                        if speech.vadBlockedEmptyURL?.path == normalizedURL.path {
+                            Button {
+                                speech.transcribe(audioURL: item.url, bypassVAD: true)
+                            } label: {
+                                Text("忽略检测，仍强制上传")
+                                    .font(.caption.weight(.semibold))
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 6)
+                                    .background(Color.orange.opacity(0.2), in: Capsule())
+                                    .foregroundStyle(.orange)
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
                     .padding(12)
                     .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+
+                if let vadNotice = speech.lastVADNotice,
+                   speech.activeRecordingURL?.path == normalizedURL.path {
+                    HStack(spacing: 8) {
+                        Image(systemName: "waveform.badge.minus")
+                            .foregroundStyle(.green)
+                        Text(vadNotice)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.primary)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(Color.green.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
 
                 if isTranscribingThis {

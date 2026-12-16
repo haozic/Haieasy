@@ -15,7 +15,9 @@
 		A10000BF000000000000000C /* AudioPlayerManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000FR000000000000000B /* AudioPlayerManager.swift */; };
 		A10000BF0000000000000016 /* SpeechTranscriptionManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000FR0000000000000017 /* SpeechTranscriptionManager.swift */; };
 		A10000BF0000000000000018 /* VoiceprintManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000FR0000000000000019 /* VoiceprintManager.swift */; };
+		A10000BF000000000000001C /* SileroVADProcessor.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000FR000000000000001D /* SileroVADProcessor.swift */; };
 		A10000BF000000000000001A /* CAMPlus.mlpackage in Sources */ = {isa = PBXBuildFile; fileRef = A10000FR000000000000001B /* CAMPlus.mlpackage */; };
+		A10000BF000000000000001E /* SileroVAD.mlpackage in Sources */ = {isa = PBXBuildFile; fileRef = A10000FR000000000000001F /* SileroVAD.mlpackage */; };
 		A10000BF000000000000000E /* DeviceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000FR000000000000000D /* DeviceView.swift */; };
 		A10000BF0000000000000010 /* LibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000FR000000000000000F /* LibraryView.swift */; };
 		A10000BF0000000000000012 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000FR0000000000000011 /* SettingsView.swift */; };
@@ -32,7 +34,9 @@
 		A10000FR000000000000000B /* AudioPlayerManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioPlayerManager.swift; sourceTree = "<group>"; };
 		A10000FR0000000000000017 /* SpeechTranscriptionManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpeechTranscriptionManager.swift; sourceTree = "<group>"; };
 		A10000FR0000000000000019 /* VoiceprintManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceprintManager.swift; sourceTree = "<group>"; };
+		A10000FR000000000000001D /* SileroVADProcessor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SileroVADProcessor.swift; sourceTree = "<group>"; };
 		A10000FR000000000000001B /* CAMPlus.mlpackage */ = {isa = PBXFileReference; lastKnownFileType = folder.mlpackage; path = Resources/CAMPlus.mlpackage; sourceTree = "<group>"; };
+		A10000FR000000000000001F /* SileroVAD.mlpackage */ = {isa = PBXFileReference; lastKnownFileType = folder.mlpackage; path = Resources/SileroVAD.mlpackage; sourceTree = "<group>"; };
 		A10000FR000000000000000D /* DeviceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceView.swift; sourceTree = "<group>"; };
 		A10000FR000000000000000F /* LibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryView.swift; sourceTree = "<group>"; };
 		A10000FR0000000000000011 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
@@ -76,6 +80,7 @@
 				A10000GR000000000000001D /* Views */,
 				A10000FR0000000000000013 /* Assets.xcassets */,
 				A10000FR000000000000001B /* CAMPlus.mlpackage */,
+				A10000FR000000000000001F /* SileroVAD.mlpackage */,
 				A10000FR0000000000000015 /* Info.plist */,
 			);
 			path = R1Note;
@@ -106,6 +111,7 @@
 				A10000FR000000000000000B /* AudioPlayerManager.swift */,
 				A10000FR0000000000000017 /* SpeechTranscriptionManager.swift */,
 				A10000FR0000000000000019 /* VoiceprintManager.swift */,
+				A10000FR000000000000001D /* SileroVADProcessor.swift */,
 			);
 			path = Services;
 			sourceTree = "<group>";
@@ -197,7 +203,9 @@
 				A10000BF000000000000000C /* AudioPlayerManager.swift in Sources */,
 				A10000BF0000000000000016 /* SpeechTranscriptionManager.swift in Sources */,
 				A10000BF0000000000000018 /* VoiceprintManager.swift in Sources */,
+				A10000BF000000000000001C /* SileroVADProcessor.swift in Sources */,
 				A10000BF000000000000001A /* CAMPlus.mlpackage in Sources */,
+				A10000BF000000000000001E /* SileroVAD.mlpackage in Sources */,
 				A10000BF000000000000000E /* DeviceView.swift in Sources */,
 				A10000BF0000000000000010 /* LibraryView.swift in Sources */,
 				A10000BF0000000000000012 /* SettingsView.swift in Sources */,
@@ -244,11 +252,11 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
 				COREML_CODEGEN_LANGUAGE = None;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 3;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = R1Note/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
-				MARKETING_VERSION = 1.0.1;
+				MARKETING_VERSION = 1.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.personal.r1note;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -263,11 +271,11 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
 				COREML_CODEGEN_LANGUAGE = None;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 3;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = R1Note/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
-				MARKETING_VERSION = 1.0.1;
+				MARKETING_VERSION = 1.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.personal.r1note;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;

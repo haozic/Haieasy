@@ -151,11 +151,46 @@ data class CloudProfile(
 
 /** 纯 Kotlin 无损 MP3 帧边界自动分片器（精准支持 R1 MPEG2 16kHz 64kbps 与标准 MP3） */
 object Mp3AudioChunker {
+    data class IndexedFrame(
+        val offset: Int,
+        val size: Int,
+        val startTime: Double,
+        val duration: Double,
+    ) {
+        val endTime: Double get() = startTime + duration
+    }
+
     private val mpeg1L3Bitrates = intArrayOf(0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0)
     private val mpeg2L3Bitrates = intArrayOf(0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0)
     private val mpeg1SampleRates = intArrayOf(44100, 48000, 32000, 0)
     private val mpeg2SampleRates = intArrayOf(22050, 24000, 16000, 0)
     private val mpeg25SampleRates = intArrayOf(11025, 12000, 8000, 0)
+
+    fun indexFrames(data: ByteArray): List<IndexedFrame> {
+        val total = data.size
+        if (total <= 4) return emptyList()
+        var offset = 0
+        if (total >= 10 && data[0] == 'I'.code.toByte() && data[1] == 'D'.code.toByte() && data[2] == '3'.code.toByte()) {
+            val tagSize = ((data[6].toInt() and 0x7F) shl 21) or
+                ((data[7].toInt() and 0x7F) shl 14) or
+                ((data[8].toInt() and 0x7F) shl 7) or
+                (data[9].toInt() and 0x7F)
+            if (10 + tagSize < total) offset = 10 + tagSize
+        }
+        val frames = ArrayList<IndexedFrame>(maxOf(64, total / 288))
+        var cursor = 0.0
+        while (offset + 4 <= total) {
+            val f = parseFrame(data, offset)
+            if (f != null && offset + f.first <= total) {
+                frames.add(IndexedFrame(offset, f.first, cursor, f.second))
+                offset += f.first
+                cursor += f.second
+            } else {
+                offset++
+            }
+        }
+        return frames
+    }
 
     fun splitMp3(data: ByteArray, maxDurationSeconds: Double, maxBytes: Int): List<ByteArray> {
         val total = data.size
@@ -232,11 +267,15 @@ data class SpeechUiState(
     val profiles: List<CloudProfile> = CloudProfile.defaultProfiles(),
     val selectedProfileId: String = "remote-b",
     val selectedLanguage: TranscriptLanguage = TranscriptLanguage.ZH_CN,
+    val vadTrimEnabled: Boolean = true,
+    val vadMinSilenceSeconds: Double = 3.0,
     val activeFilePath: String? = null,
     val isTranscribing: Boolean = false,
     val statusText: String = "",
     val liveText: String = "",
     val errorMessage: String? = null,
+    val lastVadNotice: String? = null,
+    val vadBlockedEmptyPath: String? = null,
     val lastEngineLabel: String = "",
     val transcriptVersion: Int = 0,
     val frequentSpeakerNames: List<String> = emptyList(),
@@ -248,6 +287,8 @@ data class SpeechUiState(
 class SpeechTranscriptionManager(context: Context) {
     private val prefs = context.getSharedPreferences("r1note_speech", Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    val vadProcessor = SileroVadProcessor(context)
+    val isVadModelReady: Boolean get() = vadProcessor.isAvailable
 
     private val _state = MutableStateFlow(loadInitialState())
     val state: StateFlow<SpeechUiState> = _state.asStateFlow()
@@ -268,14 +309,28 @@ class SpeechTranscriptionManager(context: Context) {
             ?.takeIf { id -> profiles.any { it.id == id } }
             ?: profiles.first().id
         val lang = TranscriptLanguage.fromCode(prefs.getString("language", TranscriptLanguage.ZH_CN.code))
+        val vadEnabled = prefs.getBoolean("vad_trim_enabled", true)
+        val vadMinSil = prefs.getFloat("vad_min_silence", 3.0f).toDouble().coerceAtLeast(1.5)
         val namesRaw = prefs.getString("frequent_speakers", "") ?: ""
         val names = namesRaw.split("\n").map { it.trim() }.filter { it.isNotEmpty() }
         return SpeechUiState(
             profiles = profiles,
             selectedProfileId = selectedId,
             selectedLanguage = lang,
+            vadTrimEnabled = vadEnabled,
+            vadMinSilenceSeconds = vadMinSil,
             frequentSpeakerNames = names,
         )
+    }
+
+    fun setVadTrimEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("vad_trim_enabled", enabled).apply()
+        _state.update { it.copy(vadTrimEnabled = enabled) }
+    }
+
+    fun setVadMinSilenceSeconds(seconds: Double) {
+        prefs.edit().putFloat("vad_min_silence", seconds.toFloat()).apply()
+        _state.update { it.copy(vadMinSilenceSeconds = seconds) }
     }
 
     private fun persistProfiles(list: List<CloudProfile>) {
@@ -358,10 +413,14 @@ class SpeechTranscriptionManager(context: Context) {
         _state.update { it.copy(isTranscribing = false, statusText = "") }
     }
 
-    fun transcribe(audioFile: File) {
+    fun transcribe(audioFile: File, bypassVad: Boolean = false) {
         cancel()
-        val profile = _state.value.selectedProfile
-        val language = _state.value.selectedLanguage
+        val cur = _state.value
+        val profile = cur.selectedProfile
+        val language = cur.selectedLanguage
+        val shouldRunVad = !bypassVad && cur.vadTrimEnabled && vadProcessor.isAvailable
+        val minSilence = cur.vadMinSilenceSeconds
+
         if (!profile.isConfigured) {
             _state.update {
                 it.copy(
@@ -377,18 +436,48 @@ class SpeechTranscriptionManager(context: Context) {
                 activeFilePath = audioFile.absolutePath,
                 isTranscribing = true,
                 errorMessage = null,
+                lastVadNotice = null,
+                vadBlockedEmptyPath = null,
                 liveText = "",
-                statusText = "正在连接「${profile.displayName}」...",
+                statusText = if (shouldRunVad) "正在本地 Silero VAD 检测有效人声..." else "正在连接「${profile.displayName}」...",
                 lastEngineLabel = profile.displayName,
             )
         }
 
         currentJob = scope.launch {
             try {
+                var vadRes: SileroVadProcessor.VadTrimResult? = null
+                if (shouldRunVad) {
+                    val res = vadProcessor.analyzeAndTrimMp3(
+                        audioFile = audioFile,
+                        speechThreshold = 0.35f,
+                        minSilenceToSkip = minSilence,
+                        padSeconds = 0.50,
+                        isCancelled = { !isActive },
+                    )
+                    if (!isActive) throw CancellationException()
+                    if (res.isEmptySpeech) {
+                        _state.update {
+                            it.copy(
+                                vadBlockedEmptyPath = audioFile.absolutePath,
+                                errorMessage = "Silero VAD 未检测到有效人声（不足 0.8 秒），已自动拦截上传以节省费用。",
+                            )
+                        }
+                        return@launch
+                    }
+                    val notice = if (res.didTrim) {
+                        "Silero VAD 已裁剪 ${R1Formatters.formatDuration(res.savedSeconds)} 无效静音（省 ${res.savedPercent}% 费用）"
+                    } else {
+                        "Silero VAD 检测全段均为有效语音，直接上传"
+                    }
+                    _state.update { it.copy(lastVadNotice = notice) }
+                    vadRes = res
+                }
+
                 val result = when (profile.effectiveProviderType) {
-                    CloudProviderType.DASHSCOPE_PARAFORMER -> transcribeWithParaformer(audioFile, profile, language)
-                    CloudProviderType.DASHSCOPE_QWEN_ASR -> transcribeChunked(audioFile, profile, language, isQwen = true)
-                    CloudProviderType.OPENAI_MULTIPART -> transcribeChunked(audioFile, profile, language, isQwen = false)
+                    CloudProviderType.DASHSCOPE_PARAFORMER -> transcribeWithParaformer(audioFile, profile, language, vadRes)
+                    CloudProviderType.DASHSCOPE_QWEN_ASR -> transcribeChunked(audioFile, profile, language, isQwen = true, vadRes = vadRes)
+                    CloudProviderType.OPENAI_MULTIPART -> transcribeChunked(audioFile, profile, language, isQwen = false, vadRes = vadRes)
                 }.trim()
 
                 if (result.isEmpty()) {
@@ -412,8 +501,9 @@ class SpeechTranscriptionManager(context: Context) {
         profile: CloudProfile,
         language: TranscriptLanguage,
         isQwen: Boolean,
+        vadRes: SileroVadProcessor.VadTrimResult? = null,
     ): String {
-        val raw = audioFile.readBytes()
+        val raw = vadRes?.trimmedMp3Data ?: audioFile.readBytes()
         val ext = audioFile.extension.lowercase(Locale.US).ifEmpty { "mp3" }
         val provider = profile.effectiveProviderType
         val chunks = if (ext == "mp3" || R1Protocol.isLikelyMP3(raw)) {
@@ -494,6 +584,7 @@ class SpeechTranscriptionManager(context: Context) {
         audioFile: File,
         profile: CloudProfile,
         language: TranscriptLanguage,
+        vadRes: SileroVadProcessor.VadTrimResult? = null,
     ): String {
         val auth = bearerHeader(profile.apiKey) ?: throw RuntimeException("请先填写百炼 API Key")
         val modelName = profile.model.trim().ifEmpty { "paraformer-v2" }
@@ -512,12 +603,13 @@ class SpeechTranscriptionManager(context: Context) {
         val acl = d.getString("x_oss_object_acl")
         val forbidOverwrite = d.getString("x_oss_forbid_overwrite")
 
-        // Step 2: 上传音频至百炼临时 OSS
-        val audioBytes = audioFile.readBytes()
+        // Step 2: 上传音频（或 VAD 精简版）至百炼临时 OSS
+        val audioBytes = vadRes?.trimmedMp3Data ?: audioFile.readBytes()
         val ext = audioFile.extension.lowercase(Locale.US).ifEmpty { "mp3" }
         val remoteName = "r1_${UUID.randomUUID().toString().take(8)}.$ext"
         val ossKey = "$uploadDir/$remoteName"
-        _state.update { it.copy(statusText = "正在上传音频 (${R1Formatters.formatBytes(audioBytes.size.toLong())})...") }
+        val vadTag = if (vadRes?.didTrim == true) "（VAD 精简版）" else ""
+        _state.update { it.copy(statusText = "正在上传音频$vadTag (${R1Formatters.formatBytes(audioBytes.size.toLong())})...") }
 
         val fields = linkedMapOf(
             "OSSAccessKeyId" to accessKeyId,
@@ -570,7 +662,7 @@ class SpeechTranscriptionManager(context: Context) {
                         ?.takeIf { it.isNotEmpty() } ?: throw RuntimeException(resObj?.optString("message") ?: "未返回结果链接")
                     _state.update { it.copy(statusText = "正在拉取转写文稿...") }
                     val (_, resultJson) = httpGet(transUrl, null)
-                    return formatParaformerResult(resultJson)
+                    return formatParaformerResult(resultJson, vadRes)
                 }
                 "FAILED", "CANCELED" -> {
                     val msg = out.optString("message").ifEmpty {
@@ -605,7 +697,10 @@ class SpeechTranscriptionManager(context: Context) {
         }.getOrDefault(resp)
     }
 
-    private fun formatParaformerResult(rawJson: String): String {
+    private fun formatParaformerResult(
+        rawJson: String,
+        vadRes: SileroVadProcessor.VadTrimResult? = null,
+    ): String {
         val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return rawJson
         val transcripts = root.optJSONArray("transcripts") ?: return rawJson
         val lines = mutableListOf<String>()
@@ -618,7 +713,8 @@ class SpeechTranscriptionManager(context: Context) {
                     val text = s.optString("text", "").trim()
                     if (text.isEmpty()) continue
                     val beginSec = s.optDouble("begin_time", 0.0) / 1000.0
-                    val ts = formatTimestamp(beginSec)
+                    val origSec = vadRes?.mapToOriginalSeconds(beginSec) ?: beginSec
+                    val ts = formatTimestamp(origSec)
                     if (s.has("speaker_id") && !s.isNull("speaker_id")) {
                         val spk = s.optInt("speaker_id", 0) + 1
                         lines.add("[$ts] 说话人 $spk：$text")

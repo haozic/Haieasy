@@ -260,6 +260,30 @@ struct TranscriptionSettingsView: View {
             }
 
             Section {
+                Toggle(isOn: $speech.vadTrimEnabled) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("上传前跳过无效静音 (Silero VAD)")
+                        Text("自动拦截空白录音，并无损裁剪大段静音节省云端费用")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .disabled(!speech.isVADModelReady)
+
+                if speech.vadTrimEnabled && speech.isVADModelReady {
+                    Picker("裁剪静音最短时长", selection: $speech.vadMinSilenceSeconds) {
+                        Text("2 秒以上").tag(2.0)
+                        Text("3 秒以上（推荐）").tag(3.0)
+                        Text("5 秒以上（保守）").tag(5.0)
+                    }
+                }
+            } header: {
+                Text("端侧人声检测（省费防幻觉）")
+            } footer: {
+                Text("使用内置 Silero VAD v5 模型在手机离线扫描有效人声，只剔除连续长静音并自动还原原录音时间戳，不破坏点击跳播与本地声纹识别。")
+            }
+
+            Section {
                 ForEach(speech.cloudProfiles) { profile in
                     Button {
                         editingProfile = profile

@@ -390,6 +390,45 @@ private fun CloudProfilesPage(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            item {
+                SectionCard(title = "端侧人声检测（Silero VAD 省费）") {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("上传前自动跳过无效静音", fontWeight = FontWeight.Medium)
+                            Text(
+                                "拦截纯空白/底噪录音，并无损剔除长静音（自动还原原录音时间戳）",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = state.vadTrimEnabled,
+                            onCheckedChange = { speech.setVadTrimEnabled(it) },
+                            enabled = speech.isVadModelReady,
+                        )
+                    }
+                    if (state.vadTrimEnabled && speech.isVadModelReady) {
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(2.0 to "2秒+", 3.0 to "3秒+(推荐)", 5.0 to "5秒+").forEach { (sec, label) ->
+                                val selected = state.vadMinSilenceSeconds == sec
+                                if (selected) {
+                                    Button(
+                                        onClick = { speech.setVadMinSilenceSeconds(sec) },
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                    ) { Text(label, style = MaterialTheme.typography.labelMedium) }
+                                } else {
+                                    OutlinedButton(
+                                        onClick = { speech.setVadMinSilenceSeconds(sec) },
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                    ) { Text(label, style = MaterialTheme.typography.labelMedium) }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             items(state.profiles, key = { it.id }) { profile ->
                 val isCurrent = state.selectedProfileId == profile.id
                 Surface(

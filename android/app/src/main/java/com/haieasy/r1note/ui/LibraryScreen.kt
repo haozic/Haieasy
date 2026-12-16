@@ -588,10 +588,31 @@ private fun TranscriptBottomSheet(
                     color = Color(0xFFFF9800).copy(alpha = 0.14f),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(speechState.errorMessage!!, style = MaterialTheme.typography.bodySmall)
+                        if (speechState.vadBlockedEmptyPath == item.file.absolutePath) {
+                            TextButton(
+                                onClick = { speech.transcribe(item.file, bypassVad = true) },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            ) {
+                                Text("忽略检测，仍强制上传", color = Color(0xFFE65100), fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (speechState.lastVadNotice != null && speechState.activeFilePath == item.file.absolutePath) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color(0xFF10B981).copy(alpha = 0.12f),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
                     Text(
-                        speechState.errorMessage!!,
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(12.dp),
+                        speechState.lastVadNotice!!,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color(0xFF047857),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                     )
                 }
             }

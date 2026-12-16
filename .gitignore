@@ -13,6 +13,7 @@ downloads/
 *.ogg
 *.bin
 !ios/R1Note/Resources/CAMPlus.mlpackage/Data/com.apple.CoreML/weights/weight.bin
+!ios/R1Note/Resources/SileroVAD.mlpackage/Data/com.apple.CoreML/weights/weight.bin
 *.apk
 
 # Android local build state
