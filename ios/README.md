@@ -52,3 +52,23 @@
 ## 与桌面端 `python/token.json` 互通
 
 如果你已经先用电脑端 `python/r1_gui.py` 或 `r1_cli.py` 接管过录音卡，可以在 App **「设置 → 设备鉴权」** 里填入桌面端 `token.json` 中的 `raw_token`（若原本直接采用默认 `haieasy_local_token_2026` 则无需修改）。
+
+
+## 免费账号自动续签（推荐 AltStore Classic）
+
+免费 Apple ID 安装的应用通常在 7 天后过期。AltStore Classic 可借助电脑上的 AltServer 在后台尝试刷新签名。电脑关机、网络隔离或 iOS 未安排后台刷新时，需要手动处理。
+
+1. 从 [AltStore 官网](https://altstore.io/) 下载 AltServer，在 Mac 或 Windows 上安装并运行。按官方指南完成依赖安装。
+2. 用 USB 连接并信任 iPhone。在 Finder（Mac）或 iTunes（Windows）中启用 Wi-Fi 同步。按系统提示开启 iPhone 开发者模式，并信任开发者。
+3. 在 AltServer 中选择 **Install AltStore**，使用自己的 Apple ID 安装 AltStore。
+4. 下载本项目 Actions 生成的 `R1Note-unsigned.ipa`，保存到 iPhone 的「文件」。打开 AltStore 的 **My Apps → +**，选择 IPA 安装。
+5. 保持电脑运行 AltServer，手机和电脑连接可互相通信的同一局域网。在 AltStore 设置中开启后台刷新，定期查看 My Apps 中 R1Note 的剩余天数。也可点击 **Refresh All** 手动刷新。
+
+官方操作指南：[Mac 安装](https://faq.altstore.io/altstore-classic/how-to-install-altstore-macos) · [Windows 安装](https://faq.altstore.io/altstore-classic/how-to-install-altstore-windows) · [续签与故障排查](https://faq.altstore.io/altstore-classic/troubleshooting-guide)。
+
+### 续签失败怎么办
+
+- 检查 AltServer 是否运行、Wi-Fi 同步是否启用、防火墙是否允许局域网连接。必要时用 USB 连接后刷新。
+- 如果 AltStore 本身已过期，使用 AltServer 重新覆盖安装 AltStore，尽量保持原 Apple ID，再刷新 R1Note。
+- 续签通常保留应用数据。**不要先卸载 R1Note**，卸载可能删除本地录音、文稿和设置。建议定期通过「文件」→「我的 iPhone」→「R1Note」→「Recordings」或分享功能将录音备份到电脑或其他安全位置。
+- 更新 IPA 时尽量保持原 Apple ID、Team 和 Bundle Identifier；签名身份变化可能导致无法覆盖安装。免费账号通常最多同时启用 3 个侧载应用，AltStore 也占一个名额。
