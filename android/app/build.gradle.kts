@@ -18,11 +18,18 @@ android {
         vectorDrawables {
             useSupportLibrary = true
         }
+
+        // 仅保留主流 64 位 ARM (arm64-v8a)，避免打包 x86/x86_64/armeabi-v7a 多余的 ONNX Runtime 原生库
+        ndk {
+            abiFilters += listOf("arm64-v8a")
+        }
     }
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            // 启用 R8 代码与资源裁剪（剔除 material-icons-extended 等未使用的图标与字节码）
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -46,6 +53,10 @@ android {
     }
 
     packaging {
+        jniLibs {
+            // 压缩 APK 内的原生 .so（libonnxruntime.so），显著减小下载安装包体积
+            useLegacyPackaging = true
+        }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }

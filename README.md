@@ -107,7 +107,23 @@ python python/r1_cli.py usb off
 `android/` 目录提供完整的 **Kotlin + Jetpack Compose** 原生安卓客户端（支持 Android 8.0+，无证书过期烦恼）：
 - **一键自动加入录音卡 Wi-Fi 热点**（Android 10+ 原生 `WifiNetworkSpecifier` 弹窗直连）+ 内置 TCP `8081` 高速 WebSocket 服务端；
 - 完整支持 BLE 扫描连接、自动校时、实体按键录音同步、U 盘模式、**多选批量删除/批量导出**、本地 MP3 播放倍速分享，以及 **阿里云百炼（`paraformer-v2` 说话人+时间戳 / `qwen3-asr-flash` 自动分片）与 OpenAI 兼容云转写**；
-- **零环境直接装 APK**：前往 [GitHub Releases](https://github.com/wrlm/Haieasy/releases)（或 Actions → `Build Android APK`）下载 `R1Note-android.apk` 直接安装到手机即可使用（详见 [android/README.md](android/README.md)）。
+- **零环境直接装 APK**：前往 [GitHub Releases](https://github.com/wrlm/Haieasy/releases)（或 Actions → `Build Android APK`）下载 `R1Note-android.apk` 直接安装到手机即可使用（仅打包主流 64 位 `arm64-v8a` 架构并启用 R8 瘦身，详见 [android/README.md](android/README.md)）。
+
+---
+
+## 🔐 老用户更换专属 Token 与多端互通指南
+
+从 `v1.0.1` 起，iOS 与 Android 端**全新安装首次打开**会自动生成本机专属随机 Token（`r1_<16位随机字符>`），避免同办公环境多人共用默认 Token 造成录音卡互连；而**老版本覆盖升级**会自动沿用你原有的 Token（如 `haieasy_local_token_2026`），确保升级后不断连。
+
+如果老用户想从旧的通用 Token 切换为个人专属随机 Token，请按以下 4 步安全换绑：
+
+1. **先导出卡内重要录音（必做）**：用当前旧 Token 正常连接录音卡，把未备份的录音全部导出到手机或电脑本地。
+   - ⚠️ 受录音卡硬件固件限制，更换绑定 Token 必须执行一次解绑，**解绑可能会清空卡内剩余录音**。
+2. **保持蓝牙连接状态执行解绑**：进入 App **「设置 → 诊断与维护 → 强制解绑设备 (UNBIND)」** 并确认。卡片收到指令后会清除旧绑定并断开蓝牙。
+3. **生成新的专属随机 Token**：进入 **「设置 → 设备鉴权」** 点击 **「重新生成专属随机凭证」**（也可自行输入任意字符串）。
+4. **重新连接录音卡完成绑定**：回到 **「录音卡」** 页面重新连接。卡片处于未绑定状态时会自动写入新 Token 完成绑定，此后他人用默认 Token 将无法连接你的设备。
+
+> 💡 **换新手机 / 与桌面 Python 端互通**：在 **「设置 → 设备鉴权」** 点 **「复制」** 备份这串 Token，填入另一台手机或桌面 `python/token.json` 的 `raw_token` 即可免解绑直接互通。
 
 ---
 
