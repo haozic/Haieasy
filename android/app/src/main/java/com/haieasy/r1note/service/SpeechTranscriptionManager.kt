@@ -468,6 +468,53 @@ class SpeechTranscriptionManager(context: Context) {
         }
     }
 
+    fun restoreFromBackup(
+        profiles: List<CloudProfile>?,
+        selectedEngineId: String?,
+        language: TranscriptLanguage?,
+        vadEnabled: Boolean?,
+        vadMinSilence: Double?,
+        frequentNames: List<String>?,
+    ) {
+        _state.update { s ->
+            val nextProfiles = if (!profiles.isNullOrEmpty()) {
+                persistProfiles(profiles)
+                profiles
+            } else s.profiles
+
+            val nextSel = when {
+                selectedEngineId != null && nextProfiles.any { it.id == selectedEngineId } -> selectedEngineId
+                nextProfiles.any { it.id == s.selectedProfileId } -> s.selectedProfileId
+                else -> nextProfiles.first().id
+            }
+            prefs.edit().putString("selected_profile_id", nextSel).apply()
+
+            val nextLang = language ?: s.selectedLanguage
+            prefs.edit().putString("language", nextLang.code).apply()
+
+            val nextVadOn = vadEnabled ?: s.vadTrimEnabled
+            prefs.edit().putBoolean("vad_trim_enabled", nextVadOn).apply()
+
+            val nextVadSil = vadMinSilence?.takeIf { it >= 1.5 } ?: s.vadMinSilenceSeconds
+            prefs.edit().putFloat("vad_min_silence", nextVadSil.toFloat()).apply()
+
+            val nextNames = if (frequentNames != null) {
+                val cleaned = frequentNames.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(20)
+                prefs.edit().putString("frequent_speakers", cleaned.joinToString("\n")).apply()
+                cleaned
+            } else s.frequentSpeakerNames
+
+            s.copy(
+                profiles = nextProfiles,
+                selectedProfileId = nextSel,
+                selectedLanguage = nextLang,
+                vadTrimEnabled = nextVadOn,
+                vadMinSilenceSeconds = nextVadSil,
+                frequentSpeakerNames = nextNames,
+            )
+        }
+    }
+
     fun hasTranscript(audioFile: File): Boolean = transcriptFile(audioFile).exists()
 
     fun loadTranscript(audioFile: File): String? {

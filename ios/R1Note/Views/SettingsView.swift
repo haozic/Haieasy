@@ -1,5 +1,179 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
+
+// MARK: - 跨端通用配置备份模型（iOS / Android 互通，v1）
+
+struct R1ConfigBackup: Codable {
+    static let formatTag = "r1note_config"
+    static let currentVersion = 1
+
+    struct BLEConfig: Codable {
+        var rawToken: String
+        var useDirectTokenBytes: Bool
+        var scanAllDevices: Bool
+    }
+
+    struct TranscriptionConfig: Codable {
+        var selectedEngineID: String?
+        var selectedLanguage: String?
+        var vadTrimEnabled: Bool?
+        var vadMinSilenceSeconds: Double?
+        var cloudProfiles: [CloudTranscriptionProfile]?
+    }
+
+    struct VoiceprintConfig: Codable {
+        var isAutoMatchEnabled: Bool?
+        var sensitivity: String?
+        var profiles: [SpeakerVoiceprint]?
+    }
+
+    var format: String
+    var version: Int
+    var exportedAt: String
+    var platform: String
+    var ble: BLEConfig?
+    var transcription: TranscriptionConfig?
+    var voiceprints: VoiceprintConfig?
+
+    @MainActor
+    static func capture(
+        ble: R1BluetoothManager,
+        speech: SpeechTranscriptionManager,
+        voiceprints: VoiceprintManager
+    ) -> R1ConfigBackup {
+        let iso = ISO8601DateFormatter()
+        return R1ConfigBackup(
+            format: formatTag,
+            version: currentVersion,
+            exportedAt: iso.string(from: Date()),
+            platform: "ios",
+            ble: BLEConfig(
+                rawToken: ble.rawToken,
+                useDirectTokenBytes: ble.useDirectTokenBytes,
+                scanAllDevices: ble.scanAllDevices
+            ),
+            transcription: TranscriptionConfig(
+                selectedEngineID: speech.selectedEngineID,
+                selectedLanguage: speech.selectedLanguage.rawValue,
+                vadTrimEnabled: speech.vadTrimEnabled,
+                vadMinSilenceSeconds: speech.vadMinSilenceSeconds,
+                cloudProfiles: speech.cloudProfiles
+            ),
+            voiceprints: VoiceprintConfig(
+                isAutoMatchEnabled: voiceprints.isAutoMatchEnabled,
+                sensitivity: voiceprints.sensitivity.rawValue,
+                profiles: voiceprints.profiles
+            )
+        )
+    }
+
+    func encodePrettyJSON() throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        return try encoder.encode(self)
+    }
+
+    static func decode(from data: Data) throws -> R1ConfigBackup {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let parsed: R1ConfigBackup
+        do {
+            parsed = try decoder.decode(R1ConfigBackup.self, from: data)
+        } catch {
+            // 兼容数值时间戳日期格式
+            let fallback = JSONDecoder()
+            parsed = try fallback.decode(R1ConfigBackup.self, from: data)
+        }
+        guard parsed.format == formatTag else {
+            throw NSError(domain: "R1Backup", code: 400, userInfo: [NSLocalizedDescriptionKey: "不是有效的 R1Note 配置备份文件"])
+        }
+        return parsed
+    }
+
+    var previewSummary: String {
+        var lines: [String] = []
+        if let token = ble?.rawToken.trimmingCharacters(in: .whitespacesAndNewlines), !token.isEmpty {
+            let masked = token.count > 10 ? "\(token.prefix(6))...\(token.suffix(4))" : token
+            lines.append("• 设备 Token：\(masked)")
+        }
+        if let count = transcription?.cloudProfiles?.count {
+            lines.append("• 云端转写配置：\(count) 个")
+        }
+        if let vadOn = transcription?.vadTrimEnabled {
+            let sec = Int((transcription?.vadMinSilenceSeconds ?? 3.0).rounded())
+            lines.append("• 端侧 VAD：\(vadOn ? "开启（\(sec)秒+）" : "关闭")")
+        }
+        if let vpCount = voiceprints?.profiles?.count, vpCount > 0 {
+            lines.append("• 常用说话人声纹：\(vpCount) 人")
+        }
+        if lines.isEmpty {
+            lines.append("• 未包含可恢复项")
+        }
+        return lines.joined(separator: "\n") + "\n\n导入后将覆盖本机现有配置，不会删除已保存的本地录音和文稿。"
+    }
+
+    @MainActor
+    func apply(
+        ble: R1BluetoothManager,
+        speech: SpeechTranscriptionManager,
+        voiceprints: VoiceprintManager
+    ) {
+        if let b = self.ble {
+            let trimmedToken = b.rawToken.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedToken.isEmpty {
+                ble.rawToken = trimmedToken
+            }
+            ble.useDirectTokenBytes = b.useDirectTokenBytes
+            ble.scanAllDevices = b.scanAllDevices
+        }
+        if let t = self.transcription {
+            if let langStr = t.selectedLanguage, let lang = TranscriptLanguage(rawValue: langStr) {
+                speech.selectedLanguage = lang
+            }
+            if let vadOn = t.vadTrimEnabled {
+                speech.vadTrimEnabled = vadOn
+            }
+            if let vadSec = t.vadMinSilenceSeconds, vadSec >= 1.5 {
+                speech.vadMinSilenceSeconds = vadSec
+            }
+            if let profiles = t.cloudProfiles, !profiles.isEmpty {
+                speech.replaceAllCloudProfiles(profiles, selectedEngineID: t.selectedEngineID)
+            } else if let sel = t.selectedEngineID {
+                speech.replaceAllCloudProfiles([], selectedEngineID: sel)
+            }
+        }
+        if let v = self.voiceprints {
+            if let autoMatch = v.isAutoMatchEnabled {
+                voiceprints.isAutoMatchEnabled = autoMatch
+            }
+            if let sensStr = v.sensitivity, let sens = VoiceprintSensitivity(rawValue: sensStr) {
+                voiceprints.sensitivity = sens
+            }
+            if let vpProfiles = v.profiles {
+                voiceprints.replaceAllProfiles(vpProfiles)
+            }
+        }
+    }
+}
+
+struct R1ConfigBackupDocument: FileDocument {
+    static var readableContentTypes: [UTType] { [.json] }
+    var data: Data
+
+    init(data: Data) {
+        self.data = data
+    }
+
+    init(configuration: ReadConfiguration) throws {
+        self.data = configuration.file.regularFileContents ?? Data()
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: data)
+    }
+}
 
 struct SettingsView: View {
     @EnvironmentObject private var ble: R1BluetoothManager
@@ -8,6 +182,15 @@ struct SettingsView: View {
     @State private var showUnbindAlert = false
     @State private var copiedToken = false
     @State private var showRegenerateTokenAlert = false
+    @State private var showConfigExporter = false
+    @State private var exportDocument: R1ConfigBackupDocument?
+    @State private var exportFilename = "R1Note_Config.json"
+    @State private var showConfigImporter = false
+    @State private var pendingImportBackup: R1ConfigBackup?
+    @State private var backupNoticeTitle = ""
+    @State private var backupNoticeMessage = ""
+    @State private var showBackupNotice = false
+    @State private var copiedBackup = false
 
     var body: some View {
         NavigationStack {
@@ -105,6 +288,76 @@ struct SettingsView: View {
                     }
                 }
 
+                Section {
+                    Button {
+                        do {
+                            let backup = R1ConfigBackup.capture(ble: ble, speech: speech, voiceprints: voiceprints)
+                            let data = try backup.encodePrettyJSON()
+                            let fmt = DateFormatter()
+                            fmt.dateFormat = "yyyyMMdd"
+                            exportFilename = "R1Note_Config_\(fmt.string(from: Date())).json"
+                            exportDocument = R1ConfigBackupDocument(data: data)
+                            showConfigExporter = true
+                        } catch {
+                            backupNoticeTitle = "导出失败"
+                            backupNoticeMessage = error.localizedDescription
+                            showBackupNotice = true
+                        }
+                    } label: {
+                        Label("导出配置文件 (.json)", systemImage: "square.and.arrow.up")
+                    }
+
+                    Button {
+                        do {
+                            let backup = R1ConfigBackup.capture(ble: ble, speech: speech, voiceprints: voiceprints)
+                            let data = try backup.encodePrettyJSON()
+                            if let jsonText = String(data: data, encoding: .utf8) {
+                                UIPasteboard.general.string = jsonText
+                                copiedBackup = true
+                                Task {
+                                    try? await Task.sleep(nanoseconds: 1_800_000_000)
+                                    copiedBackup = false
+                                }
+                            }
+                        } catch {
+                            backupNoticeTitle = "复制失败"
+                            backupNoticeMessage = error.localizedDescription
+                            showBackupNotice = true
+                        }
+                    } label: {
+                        Label(copiedBackup ? "已复制配置 JSON 到剪贴板" : "复制配置文本到剪贴板", systemImage: copiedBackup ? "checkmark.circle.fill" : "doc.on.doc")
+                    }
+
+                    Button {
+                        showConfigImporter = true
+                    } label: {
+                        Label("从文件导入配置 (.json)", systemImage: "square.and.arrow.down")
+                    }
+
+                    Button {
+                        let raw = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        guard !raw.isEmpty, let data = raw.data(using: .utf8) else {
+                            backupNoticeTitle = "剪贴板为空"
+                            backupNoticeMessage = "请先复制之前导出的 R1Note 配置 JSON 文本，再点击导入。"
+                            showBackupNotice = true
+                            return
+                        }
+                        do {
+                            pendingImportBackup = try R1ConfigBackup.decode(from: data)
+                        } catch {
+                            backupNoticeTitle = "无法解析配置"
+                            backupNoticeMessage = "剪贴板内容不是有效的 R1Note 配置备份（\(error.localizedDescription)）。"
+                            showBackupNotice = true
+                        }
+                    } label: {
+                        Label("从剪贴板一键导入", systemImage: "doc.on.clipboard")
+                    }
+                } header: {
+                    Text("配置备份与恢复")
+                } footer: {
+                    Text("自签重装或换机前先导出备份，重装后一键导入即可恢复设备 Token、全部云转写配置与常用说话人声纹库（iOS / Android 互通）。备份含敏感凭证，请妥善保管。")
+                }
+
                 Section("蓝牙与文件") {
                     Toggle("扫描附近全部蓝牙设备", isOn: $ble.scanAllDevices)
 
@@ -160,6 +413,69 @@ struct SettingsView: View {
                 Button("取消", role: .cancel) {}
             } message: {
                 Text("若录音卡已经绑定了当前 Token，更换新 Token 前请先导出重要录音并执行一次「强制解绑」，再使用新 Token 重新连接。")
+            }
+            .fileExporter(
+                isPresented: $showConfigExporter,
+                document: exportDocument,
+                contentType: .json,
+                defaultFilename: exportFilename
+            ) { result in
+                switch result {
+                case .success:
+                    backupNoticeTitle = "配置已导出"
+                    backupNoticeMessage = "已成功保存 \(exportFilename)。重装或换机后通过「从文件导入配置」即可一键恢复。"
+                    showBackupNotice = true
+                case .failure(let err):
+                    backupNoticeTitle = "导出失败"
+                    backupNoticeMessage = err.localizedDescription
+                    showBackupNotice = true
+                }
+            }
+            .fileImporter(
+                isPresented: $showConfigImporter,
+                allowedContentTypes: [.json],
+                allowsMultipleSelection: false
+            ) { result in
+                switch result {
+                case .success(let urls):
+                    guard let url = urls.first else { return }
+                    let accessed = url.startAccessingSecurityScopedResource()
+                    defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+                    do {
+                        let data = try Data(contentsOf: url)
+                        pendingImportBackup = try R1ConfigBackup.decode(from: data)
+                    } catch {
+                        backupNoticeTitle = "导入失败"
+                        backupNoticeMessage = error.localizedDescription
+                        showBackupNotice = true
+                    }
+                case .failure(let err):
+                    backupNoticeTitle = "导入失败"
+                    backupNoticeMessage = err.localizedDescription
+                    showBackupNotice = true
+                }
+            }
+            .alert("确认导入配置？", isPresented: Binding(
+                get: { pendingImportBackup != nil },
+                set: { if !$0 { pendingImportBackup = nil } }
+            )) {
+                Button("确认覆盖导入", role: .destructive) {
+                    if let backup = pendingImportBackup {
+                        backup.apply(ble: ble, speech: speech, voiceprints: voiceprints)
+                        backupNoticeTitle = "配置已恢复"
+                        backupNoticeMessage = "设备 Token、云转写端点与偏好设置已成功导入并生效。"
+                        showBackupNotice = true
+                    }
+                    pendingImportBackup = nil
+                }
+                Button("取消", role: .cancel) { pendingImportBackup = nil }
+            } message: {
+                Text(pendingImportBackup?.previewSummary ?? "")
+            }
+            .alert(backupNoticeTitle, isPresented: $showBackupNotice) {
+                Button("好的", role: .cancel) {}
+            } message: {
+                Text(backupNoticeMessage)
             }
         }
     }

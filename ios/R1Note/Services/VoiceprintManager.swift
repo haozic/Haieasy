@@ -596,6 +596,11 @@ final class VoiceprintManager: ObservableObject {
         saveProfiles()
     }
 
+    func replaceAllProfiles(_ newProfiles: [SpeakerVoiceprint]) {
+        profiles = newProfiles.sorted { $0.updatedAt > $1.updatedAt }
+        saveProfiles()
+    }
+
     /// 从指定录音与该说话人的时间戳片段提取声纹，并注册/追加到对应姓名
     func enrollSpeaker(
         name rawName: String,

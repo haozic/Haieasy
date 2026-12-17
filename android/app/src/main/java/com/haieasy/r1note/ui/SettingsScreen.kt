@@ -4,6 +4,8 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -64,6 +66,7 @@ import com.haieasy.r1note.protocol.R1Constants
 import com.haieasy.r1note.protocol.R1Protocol
 import com.haieasy.r1note.service.CloudProfile
 import com.haieasy.r1note.service.CloudProviderType
+import com.haieasy.r1note.service.ConfigBackupManager
 import com.haieasy.r1note.service.R1BluetoothManager
 import com.haieasy.r1note.service.R1LogEntry
 import com.haieasy.r1note.service.SpeechTranscriptionManager
@@ -130,6 +133,38 @@ private fun SettingsMainPage(
     val context = LocalContext.current
     var showUnbindAlert by remember { mutableStateOf(false) }
     var showRegenerateTokenAlert by remember { mutableStateOf(false) }
+    var pendingImportBackup by remember { mutableStateOf<ConfigBackupManager.ParsedBackup?>(null) }
+
+    val exportFileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        runCatching {
+            val json = ConfigBackupManager.exportJson(ble, speech)
+            context.contentResolver.openOutputStream(uri)?.use { out ->
+                out.write(json.toByteArray(Charsets.UTF_8))
+            } ?: error("无法写入所选文件")
+        }.onSuccess {
+            Toast.makeText(context, "配置已导出为 JSON 文件", Toast.LENGTH_SHORT).show()
+        }.onFailure { err ->
+            Toast.makeText(context, "导出失败：${err.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    val importFileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        runCatching {
+            val text = context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                ?: error("无法读取所选文件")
+            ConfigBackupManager.parseBackup(text)
+        }.onSuccess { parsed ->
+            pendingImportBackup = parsed
+        }.onFailure { err ->
+            Toast.makeText(context, "导入失败：${err.message}", Toast.LENGTH_LONG).show()
+        }
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         TopAppBar(title = { Text("设置", fontWeight = FontWeight.Bold) })
@@ -230,6 +265,69 @@ private fun SettingsMainPage(
             }
 
             item {
+                SectionCard(title = "配置备份与恢复") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = { exportFileLauncher.launch(ConfigBackupManager.defaultExportFileName()) },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("导出文件 (.json)", maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                val json = ConfigBackupManager.exportJson(ble, speech)
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cm.setPrimaryClip(ClipData.newPlainText("R1Note Config", json))
+                                Toast.makeText(context, "已复制配置 JSON 到剪贴板", Toast.LENGTH_SHORT).show()
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("复制配置文本", maxLines = 1)
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = { importFileLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("从文件导入", maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                val text = cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
+                                if (text.isEmpty()) {
+                                    Toast.makeText(context, "剪贴板为空，请先复制导出的配置 JSON", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    runCatching { ConfigBackupManager.parseBackup(text) }
+                                        .onSuccess { pendingImportBackup = it }
+                                        .onFailure { err ->
+                                            Toast.makeText(context, "解析失败：${err.message}", Toast.LENGTH_LONG).show()
+                                        }
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("剪贴板导入", maxLines = 1)
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "重装或换机前先导出备份，重装后一键导入即可恢复设备 Token、全部云端转写端点与 VAD 设置（iOS / Android 互通）。备份含敏感凭证，请妥善保管。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            item {
                 SectionCard(title = "蓝牙与诊断") {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("扫描附近全部蓝牙设备", modifier = Modifier.weight(1f))
@@ -304,6 +402,24 @@ private fun SettingsMainPage(
             },
             dismissButton = {
                 TextButton(onClick = { showRegenerateTokenAlert = false }) { Text("取消") }
+            },
+        )
+    }
+
+    pendingImportBackup?.let { backup ->
+        AlertDialog(
+            onDismissRequest = { pendingImportBackup = null },
+            title = { Text("确认导入配置？") },
+            text = { Text(backup.previewSummary()) },
+            confirmButton = {
+                TextButton(onClick = {
+                    ConfigBackupManager.applyBackup(backup, ble, speech)
+                    pendingImportBackup = null
+                    Toast.makeText(context, "配置已导入并生效", Toast.LENGTH_SHORT).show()
+                }) { Text("确认覆盖导入", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingImportBackup = null }) { Text("取消") }
             },
         )
     }

@@ -568,6 +568,19 @@ final class SpeechTranscriptionManager: ObservableObject {
         }
     }
 
+    func replaceAllCloudProfiles(_ profiles: [CloudTranscriptionProfile], selectedEngineID newSelectedID: String?) {
+        if !profiles.isEmpty {
+            cloudProfiles = profiles
+        }
+        if let newSelectedID {
+            if newSelectedID == Self.localEngineID || cloudProfiles.contains(where: { $0.id == newSelectedID }) {
+                selectedEngineID = newSelectedID
+            } else if let first = cloudProfiles.first {
+                selectedEngineID = first.id
+            }
+        }
+    }
+
     private func persistCloudProfiles() {
         if let data = try? JSONEncoder().encode(cloudProfiles) {
             UserDefaults.standard.set(data, forKey: Self.profilesStorageKey)
